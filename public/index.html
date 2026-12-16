@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#000000">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Viktor">
+  <title>Assistant</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <div class="who">
+      <div class="orb" id="orb"><span id="orbIcon"></span></div>
+      <div>
+        <h1 id="name">Assistant</h1>
+        <select id="agentPick" class="agent-pick" title="Switch agent" aria-label="Switch agent"></select>
+        <div class="status" id="status">Ready</div>
+      </div>
+    </div>
+    <button type="button" id="menuBtn" class="menu-btn" aria-label="Menu" title="Menu">☰</button>
+    <div class="head-actions">
+      <label class="toggle" title="Read replies aloud"><input type="checkbox" id="speakToggle" checked> Voice</label>
+      <select id="voiceSelect" title="Speaking voice"></select>
+      <button id="watchBtn" class="ghost" title="Watch the agents' browser live in this page">📺 Watch</button>
+      <button id="browserBtn" class="ghost" title="Open the agents' own browser window, e.g. to sign in to a site for them">🌐 Browser</button>
+      <button id="usageBtn" class="ghost" title="Requests and tokens used today and this month">📊 Usage</button>
+      <button id="detailsBtn" class="ghost" title="Job, rules, memory and voice of this agent">ⓘ Details</button>
+      <button id="clearBtn" class="ghost" title="Start a new conversation with this agent (the old one is archived; memory stays)">New chat</button>
+    </div>
+  </header>
+
+  <main>
+    <nav class="agents">
+      <div class="agents-head">Agents</div>
+      <div id="agentList" class="agent-list"></div>
+      <div id="teamLine" class="dim small team-line"></div>
+      <button id="newAgentBtn" class="new-agent">＋ New agent</button>
+      <div class="hint">Ask the main assistant to make one, e.g. “make me an agent that tracks my rota”.</div>
+    </nav>
+
+    <section class="chat">
+      <div id="liveView" class="live-view" hidden>
+        <div class="live-head">
+          <span class="live-dot"></span><span id="liveTitle" class="live-title">Browser</span>
+          <button type="button" id="liveBig" class="ghost" title="Bigger / smaller">⤢</button>
+          <button type="button" id="liveClose" class="ghost" title="Hide the live view">✕</button>
+        </div>
+        <div class="live-screen"><img id="liveImg" alt="Live view of the agents' browser"><div id="liveEmpty" class="live-empty">Connecting to the browser…</div></div>
+      </div>
+      <div id="messages" class="messages"></div>
+
+      <div id="attachments" class="attachments"></div>
+
+      <form id="composer" class="composer">
+        <button type="button" id="micBtn" class="icon" title="Hands-free voice (or hold Space)">🎙</button>
+        <button type="button" id="photoBtn" class="icon" title="Attach a photo (or paste / drop one)">📎</button>
+        <input type="file" id="fileInput" accept="image/*" hidden>
+        <textarea id="input" rows="1" placeholder="Type, or press 🎙 / hold Space to talk…"></textarea>
+        <button type="submit" id="sendBtn" class="send">Send</button>
+      </form>
+    </section>
+
+    <aside class="eyes">
+      <div class="eyes-head">
+        <span>Vision</span>
+        <span id="liveBadge" class="badge">off</span>
+      </div>
+      <div class="screen" id="screen">
+        <video id="video" autoplay playsinline muted></video>
+        <div class="screen-empty" id="screenEmpty">Turn on the camera or share your screen and it will see what you show it with every message.</div>
+      </div>
+      <div class="eyes-buttons">
+        <button id="camBtn">📷 Camera</button>
+        <button id="shareBtn">🖥 Screen</button>
+        <button id="lookBtn" disabled>👁 Look now</button>
+      </div>
+      <div class="hint">
+        <b>Voice:</b> 🎙 for hands-free, or hold <kbd>Space</kbd>. Speak over it or press <kbd>Esc</kbd> to interrupt (a headset works best).
+      </div>
+    </aside>
+  </main>
+
+  <div id="usage" class="drawer" hidden>
+    <div class="drawer-panel">
+      <div class="drawer-head"><h2>📊 Usage</h2><button id="usageClose" class="ghost" title="Close">✕</button></div>
+      <div id="usageBody" class="usage"></div>
+    </div>
+  </div>
+  <div id="drawer" class="drawer" hidden>
+    <div class="drawer-panel">
+      <div class="drawer-head">
+        <h2 id="dTitle">Agent</h2>
+        <button id="dClose" class="ghost" title="Close">✕</button>
+      </div>
+      <form id="dForm">
+        <div class="row">
+          <label>Icon <input id="dIcon" maxlength="8" class="icon-input"></label>
+          <label class="grow">Name <input id="dName" maxlength="40"></label>
+        </div>
+        <label>Job <textarea id="dJob" rows="4"></textarea></label>
+        <label>Sources <textarea id="dSources" rows="2" placeholder="What it works from (optional)"></textarea></label>
+        <label>Lasting rules <span class="dim">(one per line; it always follows these)</span><textarea id="dRules" rows="3"></textarea></label>
+        <label>Voice <select id="dVoice"></select></label>
+        <label>Model size <select id="dModel"></select></label>
+        <div class="row end"><button type="submit" class="send">Save</button></div>
+      </form>
+      <h3>Memory <span class="dim" id="dMemCount"></span></h3>
+      <div class="dim small">It saves what matters on its own. To fix something, tell it in chat, or remove it here.</div>
+      <ul id="dMemory" class="memory"></ul>
+      <h3>Routines</h3>
+      <div class="dim small">Jobs it does by itself on a schedule. Ask in chat to set one up, e.g. “every weekday at 7:30, tell me the weather”.</div>
+      <ul id="dRoutines" class="memory routines"></ul>
+      <h3>Reminders</h3>
+      <ul id="dReminders" class="memory"></ul>
+      <h3>Always allowed</h3>
+      <div class="dim small">Actions you chose “Always allow” for. Remove one to be asked again. Deleting files always asks.</div>
+      <ul id="dAllowed" class="memory"></ul>
+      <h3>Activity</h3>
+      <ul id="dActivity" class="memory activity"></ul>
+      <div class="row end"><button id="dArchive" class="danger">Archive agent</button></div>
+    </div>
+  </div>
+
+  <canvas id="grab" hidden></canvas>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

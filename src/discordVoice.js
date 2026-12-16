@@ -1,0 +1,256 @@
+// Discord voice calls, in the style of real Lyra: the agent sits in a voice channel, hears everyone,
+// answers only sentences that start with her name, and speaks with her Fish voice.
+//  - Joins when Chris @mentions her with "join" while he is in a voice channel; "leave" sends her away.
+//  - Leaves by herself when nobody is left in the channel.
+//  - While she speaks, only words that start with her name stop her ("Luna, stop" / "Luna, wait, …"); noise, coughs
+//    and people talking to each other never do.
+import {
+  joinVoiceChannel, createAudioPlayer, createAudioResource, entersState,
+  AudioPlayerStatus, VoiceConnectionStatus, EndBehaviorType, NoSubscriberBehavior, StreamType,
+} from '@discordjs/voice';
+import OpusScript from 'opusscript';
+import * as dc from './discord.js';
+import { hear, loudness } from './hearing.js';
+import { voicePieces } from './voice.js';
+
+const FRAME_MS = 20;               // Discord sends one Opus packet every 20 ms
+const SILENCE_MS = () => Number(process.env.VOICE_SILENCE_MS || 900);      // pause that ends a sentence
+const MIN_SPEECH_MS = 500;         // shorter sounds are coughs and clicks
+const EARLY_CHECK_MS = 1200;       // while she speaks: after this much talking, check early whether it starts with her name
+const EMPTY_LEAVE_MS = 30000;      // leave this long after the last person left
+const HEAR_PER_MIN = () => Number(process.env.HEARING_PER_MIN || 30); // speech-to-text requests per minute, at most
+const REMEMBER_MS = 10 * 60 * 1000; // the call's transcript keeps the last 10 minutes
+
+const sessions = new Map(); // guildId -> Session
+let nameOf = () => 'Luna', replyFn = null, voiceFor = null;
+
+/**
+ * reply({ text, owner, who, user, guild, people, recent }) -> reply text (the agent's turn, in a call)
+ *   people: names of everyone in the call; recent: what was said lately ("Name: words" lines)
+ * speak(text, signal) -> Ogg Opus stream (one Fish request)
+ */
+export function initDiscordVoice({ name, reply, speak }) {
+  nameOf = typeof name === 'function' ? name : () => name; replyFn = reply; voiceFor = speak;
+  dc.setCommandHook(command);
+  dc.setVoiceStateHook(({ guild, user, before, after }) => {
+    const s = sessions.get(guild);
+    if (!s) return;
+    if (user === dc.botId() && !after) return s.destroy(); // she was disconnected or moved out
+    if (before === s.channelId || after === s.channelId) s.checkEmpty();
+    // joins and leaves go in the call's transcript, so she knows who came and went
+    if (user !== dc.botId() && before !== after && (before === s.channelId || after === s.channelId)) {
+      dc.memberName(guild, user).then((name) => s.note(name, after === s.channelId ? '(joined the call)' : '(left the call)'));
+    }
+  });
+}
+
+/** For the agent outside the call (e.g. Chris asking on the page): where she is, who's there, what was said lately. */
+export function callSummary() {
+  return [...sessions.values()].map((s) => {
+    const people = dc.humansIn(s.guild, s.channelId).map((id) => `${dc.knownName(s.guild, id) || 'someone'}${dc.isOwner(id) ? ' (Chris)' : ''}`);
+    const lines = s.transcript.slice(-12).map((l) => `${l.who}: ${l.text}`).join('\n').slice(-1200);
+    return `You are in a voice call right now: channel "${dc.placeName(s.channelId) || '?'}" in the server "${dc.placeName(s.guild) || '?'}", since ${new Date(s.started).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}. Other people in it with you right now (from Discord, live): ${people.length ? people.join(', ') : 'nobody else, only you'}.${lines ? `\nLast things said in it:\n${lines.replace(/[[\]]/g, '')}` : ''}`;
+  }).join('\n\n');
+}
+
+export const voiceStatus = () => [...sessions.values()].map((s) => ({ guild: s.guild, channel: s.channelId, speaking: s.speaking, since: s.started }));
+
+// ---- wake word ----
+const ALIASES = { luna: ['luna', 'lunar', 'loona', 'luna\'s', 'lona', 'luma', 'looner', 'lunah', 'lunna', 'moona'] };
+const namesRe = () => (ALIASES[nameOf().toLowerCase()] || [nameOf().toLowerCase()]).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+/** Her name anywhere (used only for short "Luna, stop" commands). */
+function named(text) { return new RegExp(`\\b(${namesRe()})\\b`, 'i').test(text); }
+/** The sentence starts with her name ("Luna, …", also "Hey Luna, …" / "OK Luna …"): only then is it for her. */
+function startsWithName(text) {
+  return new RegExp(`^\\W*(?:(?:hey|hi|hello|ok|okay|oh|yo|so|um|uh|and)\\W+){0,2}(${namesRe()})\\b`, 'i').test(text);
+}
+const STOP = /\b(stop|quiet|shush|shut up|enough|be quiet)\b/i;
+
+// ---- text commands: "@Luna join" / "@Luna leave" ----
+async function command({ text, owner, user, guild, channel }) {
+  const t = text.toLowerCase().trim();
+  const wantsJoin = /^(please\s+)?(join|come( in| here| over)?|hop in|get in)\b/.test(t) || /\b(join|come (in)?to|hop in(to)?) (the |my |our |this )?(vc|voice|call|channel|voice chat|voice channel)\b/.test(t);
+  const wantsLeave = /^(please\s+)?(leave|disconnect|go away|bye|get out)\b/.test(t) || /\b(leave|exit) (the |this )?(vc|voice|call|channel)\b/.test(t);
+  if (!wantsJoin && !wantsLeave) return null;
+  if (!owner) return wantsJoin ? "Only Chris can invite me into a voice call. 🌙" : null;
+  if (wantsLeave) {
+    const s = sessions.get(guild);
+    if (!s) return "I'm not in a voice call here.";
+    s.destroy(); return 'Okay, I left the call. 👋';
+  }
+  const vc = dc.voiceChannelOf(guild, user);
+  if (!vc) return 'Join a voice channel first, then ask me again, and I\'ll come to that one.';
+  if (sessions.get(guild)?.channelId === vc) return "I'm already here with you. 🎧";
+  await join(guild, vc, channel);
+  return `I'm in! Say "${nameOf()}" when you want me, and I'll answer. 🎧`;
+}
+
+export async function join(guild, channelId, textChannel) {
+  sessions.get(guild)?.destroy();
+  const connection = joinVoiceChannel({ guildId: guild, channelId, adapterCreator: dc.voiceAdapterCreator(guild), selfDeaf: false, selfMute: false });
+  try {
+    await entersState(connection, VoiceConnectionStatus.Ready, 20000);
+  } catch {
+    connection.destroy();
+    throw new Error("the voice connection didn't open within 20 seconds");
+  }
+  const s = new Session(connection, guild, channelId, textChannel);
+  sessions.set(guild, s);
+  console.log(`[voice-call] joined a voice channel in server ${guild}`);
+  return s;
+}
+
+class Session {
+  constructor(connection, guild, channelId, textChannel) {
+    Object.assign(this, { connection, guild, channelId, textChannel, started: Date.now() });
+    this.listening = new Set();
+    this.queue = Promise.resolve();   // one reply at a time, in order
+    this.talkingTo = null;            // user id she is answering
+    this.lastSpoke = 0;               // when she last finished speaking
+    this.abort = null;                // stops the current reply/voice
+    this.transcript = [];             // [{ at, who, text }]: everything said in the call lately
+    this.hearTimes = [];              // when speech-to-text was used (for the per-minute cap)
+    this.player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
+    this.player.on('error', (e) => console.warn('[voice-call] playback:', e.message));
+    this.player.on(AudioPlayerStatus.Idle, () => { if (this.wasPlaying) { this.lastSpoke = Date.now(); this.wasPlaying = false; } });
+    connection.subscribe(this.player);
+    connection.receiver.speaking.on('start', (userId) => this.listen(userId));
+    connection.on(VoiceConnectionStatus.Disconnected, async () => {
+      try {
+        await Promise.race([entersState(connection, VoiceConnectionStatus.Signalling, 5000), entersState(connection, VoiceConnectionStatus.Connecting, 5000)]);
+      } catch { this.destroy(); }
+    });
+    this.checkEmpty();
+  }
+
+  get speaking() { return this.player.state.status !== AudioPlayerStatus.Idle; }
+
+  listen(userId) {
+    if (this.listening.has(userId) || userId === dc.botId()) return;
+    this.listening.add(userId);
+    const stream = this.connection.receiver.subscribe(userId, { end: { behavior: EndBehaviorType.AfterSilence, duration: SILENCE_MS() } });
+    const decoder = new OpusScript(48000, 2, OpusScript.Application.VOIP);
+    const pcm = []; let frames = 0;
+    stream.on('data', (packet) => {
+      try { pcm.push(toMono(decoder.decode(packet))); } catch { return; }
+      frames++;
+      // Talking over her: only if the words so far start with her name (checked once, early, so she stops quickly).
+      // Sounds alone never stop her.
+      if (frames === EARLY_CHECK_MS / FRAME_MS && this.speaking) this.earlyCheck(userId, Buffer.concat(pcm));
+    });
+    stream.once('end', () => {
+      this.listening.delete(userId);
+      try { decoder.delete(); } catch {}
+      if (frames * FRAME_MS < MIN_SPEECH_MS) return;
+      const audio = Buffer.concat(pcm);
+      if (loudness(audio) < 0.01) return; // background hiss
+      const at = Date.now();
+      // Free speech-to-text has limits: over the cap, only Chris's speech is still heard this minute.
+      this.hearTimes = this.hearTimes.filter((t) => at - t < 60000);
+      if (this.hearTimes.length >= HEAR_PER_MIN() && !dc.isOwner(userId)) return;
+      this.hearTimes.push(at);
+      this.heard(userId, audio, at).catch((e) => console.warn('[voice-call]', e.message));
+    });
+    stream.once('error', () => this.listening.delete(userId));
+  }
+
+  /** Adds a line to the call's transcript (kept in memory only, never saved). */
+  note(who, text, at = Date.now()) {
+    this.transcript.push({ at, who, text });
+    this.transcript.sort((a, b) => a.at - b.at);
+    this.transcript = this.transcript.filter((l) => Date.now() - l.at < REMEMBER_MS).slice(-60);
+  }
+
+  /** Everyone in the call right now (names), Chris marked. */
+  async people() {
+    return Promise.all(dc.humansIn(this.guild, this.channelId).map(async (id) => `${await dc.memberName(this.guild, id)}${dc.isOwner(id) ? ' (Chris)' : ''}`));
+  }
+
+  async heard(userId, audio, at) {
+    const text = await hear(audio);
+    if (!text) return;
+    const owner = dc.isOwner(userId);
+    const who = await dc.memberName(this.guild, userId);
+    this.note(owner ? `${who} (Chris)` : who, text, at); // she listens to everything, and answers only when called
+    if (named(text) && STOP.test(text) && text.split(/\s+/).length <= 6) { this.interrupt(); return; }
+    if (!startsWithName(text)) return; // only sentences that start with her name are for her
+    if (this.speaking || this.abort) this.interrupt(); // "Luna, wait, …" while she talks: stop and answer the new one
+    if (!owner && dc.publicTurn(userId) !== 'ok') return;
+    console.log(`[voice-call] ${owner ? 'Chris' : 'someone'} spoke to ${nameOf()} (${text.length} chars)`);
+    this.queue = this.queue.then(() => this.answer({ text, owner, who, userId })).catch((e) => console.warn('[voice-call] reply:', e.message));
+  }
+
+  async answer(turn) {
+    try { await this.answerNow(turn); } finally { this.abort = null; } // null = not thinking or speaking
+  }
+
+  async answerNow({ text, owner, who, userId }) {
+    if (!sessions.has(this.guild)) return;
+    this.talkingTo = userId;
+    const abort = this.abort = new AbortController();
+    // what was said before this sentence (the sentence itself is the message)
+    const recent = this.transcript.filter((l) => !(l.text === text)).slice(-25)
+      .map((l) => `${l.who}: ${l.text}`).join('\n').slice(-2500);
+    const reply = await replyFn({ text, owner, who, user: userId, guild: this.guild, signal: abort.signal, people: await this.people(), recent });
+    if (!reply || abort.signal.aborted || !sessions.has(this.guild)) return;
+    this.note(nameOf(), reply);
+    // The first sentence is voiced on its own so she starts talking sooner; the next piece is fetched
+    // while she says it (2 Fish requests for a longer reply, 1 for a short one).
+    const pieces = voicePieces(reply);
+    const fetchPiece = (t) => voiceFor(t, abort.signal).catch((e) => { if (!abort.signal.aborted) console.warn('[voice-call] voice:', e.message); return null; });
+    let nextStream = fetchPiece(pieces[0]);
+    for (let i = 0; i < pieces.length; i++) {
+      const stream = await nextStream;
+      if (abort.signal.aborted || !sessions.has(this.guild)) { stream?.destroy(); return; }
+      if (!stream) { if (this.textChannel) dc.say(this.textChannel, pieces.slice(i).join('')); return; } // no voice: write it instead
+      nextStream = i + 1 < pieces.length ? fetchPiece(pieces[i + 1]) : null;
+      this.wasPlaying = true;
+      this.player.play(createAudioResource(stream, { inputType: StreamType.OggOpus }));
+      // wait until this piece finished (or she was stopped)
+      await new Promise((r) => { const done = () => { this.player.off(AudioPlayerStatus.Idle, done); r(); }; this.player.on(AudioPlayerStatus.Idle, done); });
+    }
+  }
+
+  /** The first second of someone talking while she speaks: stop her only if it starts with her name. */
+  async earlyCheck(userId, audio) {
+    if (loudness(audio) < 0.01) return; // a click or hiss
+    const at = Date.now();
+    this.hearTimes = this.hearTimes.filter((t) => at - t < 60000);
+    if (this.hearTimes.length >= HEAR_PER_MIN() && !dc.isOwner(userId)) return;
+    this.hearTimes.push(at);
+    const text = await hear(audio).catch(() => '');
+    if (text && this.speaking && startsWithName(text)) {
+      console.log('[voice-call] interrupted by name');
+      this.interrupt();
+    }
+  }
+
+  interrupt() {
+    this.abort?.abort();
+    if (this.speaking) this.player.stop(true);
+  }
+
+  checkEmpty() {
+    clearTimeout(this.emptyTimer);
+    if (dc.humansIn(this.guild, this.channelId).length) return;
+    this.emptyTimer = setTimeout(() => { if (!dc.humansIn(this.guild, this.channelId).length) this.destroy(); }, EMPTY_LEAVE_MS);
+  }
+
+  destroy() {
+    if (sessions.get(this.guild) === this) sessions.delete(this.guild);
+    clearTimeout(this.emptyTimer);
+    this.interrupt();
+    this.player.removeAllListeners();
+    if (this.connection.state.status !== VoiceConnectionStatus.Destroyed) this.connection.destroy();
+    console.log(`[voice-call] left the voice channel in server ${this.guild}`);
+  }
+}
+
+export function leaveAll() { for (const s of [...sessions.values()]) s.destroy(); }
+
+// Interleaved 16-bit stereo -> mono.
+function toMono(stereo) {
+  const out = Buffer.alloc(stereo.length / 2);
+  for (let i = 0, o = 0; i < stereo.length; i += 4, o += 2) out.writeInt16LE((stereo.readInt16LE(i) + stereo.readInt16LE(i + 2)) >> 1, o);
+  return out;
+}

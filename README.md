@@ -1,2 +1,214 @@
-# Marcus-manager
-a custom design of grokbot and skydive
+# Live assistant
+
+Streaming chat with voice and vision, all on free NVIDIA endpoints.
+
+- **Chat brain:** `nvidia/nemotron-3-ultra-550b-a55b`
+- **Voice:** Fish Audio, Nova voice (`s3-pro-free`). It makes **at most 5 requests per reply** (`FISH_MAX_REQUESTS`). The first sentence goes to Fish as soon as it's written, so the voice starts while the reply is still being written. The rest follows in a few bigger pieces, one request at a time, and everything plays as one continuous audio stream. **Two models:** S3 is used first. If it sends no audio within 2.5 seconds (`FISH_SLOW_MS`), or it's busy or fails, that piece goes to S2.1 (`FISH_TTS_FALLBACK`) at once. S2.1 is then used for 5 minutes before S3 is tried again. A switch counts towards the 5 requests.
+- **Eyes:** `nvidia/nemotron-3.5-super-vl-120b-a12b`. It describes the camera frame, screen or photo, and the 550B answers.
+
+## Start
+Double-click **Start Assistant.bat**. It opens http://localhost:8790 in Edge.
+Edge or Chrome both work. Browser speech is only a fallback when `.env` has no Fish key.
+
+## Use
+- Type and press Enter, or press 🎙 for hands-free, or hold **Space** to talk.
+- Talk over it, or press **Esc**, to interrupt.
+- 📷 Camera or 🖥 Screen: every message then includes what it sees. 👁 Look now asks without words.
+- 📎, paste or drop a photo to send it once.
+- New chat archives the old conversation in `data/`.
+
+## Settings
+Settings are in `.env` (private): models, `ASSISTANT_NAME`, `PORT`, `MAX_TOKENS`, `HISTORY_TURNS`, and `FISH_VOICE_ID` / `FISH_TTS_MODEL` for the voice.
+The personality is in `src/persona.md`, and changes apply on the next message.
+
+## Agents (step 2)
+Ask the main assistant: "make me an agent that tracks my rota". It creates a helper with:
+- a name and emoji
+- a job
+- sources
+- rules, only the ones you state
+- a voice, optional, from `FISH_VOICES`
+
+Each agent has its own chat, memory and lasting rules, and shows up in the left sidebar.
+- **Talk to an agent:** click it in the sidebar. Voice and vision work there too.
+- **Delegate:** say "ask Rota how many hours I work"; the main assistant asks Rota and passes the answer on.
+- **Details** (ⓘ): edit the job, rules or voice; see its memory and remove items; archive the agent.
+- Agents save memories on their own. A message like "from now on…" becomes a lasting rule.
+- Data lives in `data/agents/*.json`. Archived agents and old chats go to `data/agents/archive/`.
+
+The prompts are `src/persona.md` (main personality), `src/main-agents.md` (how it manages agents) and `src/agent.md` (how helpers behave).
+
+## Tools and approvals (step 3)
+Every agent can now:
+- **Search the web** and **read web pages** through Tavily (`TAVILY_API_KEY`, 1,000 free searches a month). Sources show as links under the reply.
+- **Use files**:
+  - It works freely inside its own folder, `workspace/<agent>/`.
+  - Reading or writing anywhere else on the PC shows an approval card first.
+  - Deleting always asks, and the file goes to `workspace/.trash`.
+- **Set reminders.** When one is due, the page says it in the agent's voice and shows a Windows notification. It repeats every 10 minutes, up to 3 times, until you click **Got it** or talk to that agent. Reminders only go off while the page is open; one that was missed is delivered when you next open it.
+
+**Approval cards** offer **Allow once**, **Always allow** or **Deny**. You can also type or say "yes" or "no".
+
+A rule like "always ask me before you change any file" makes that kind of action ask every time, even inside the workspace.
+
+ⓘ **Details** now also shows reminders, the actions you always allow (removable), and an **activity log**.
+
+**Testing without touching your data:** set `DATA_DIR`, `WORKSPACE_DIR` and `PORT` in a second env file, then run `node --env-file=.env --env-file=test.env src/server.js`.
+
+## The agents' browser (step 3b)
+Agents have their own **real Microsoft Edge window** on your screen, and you can watch everything they do in it.
+- It uses its own profile in `data/browser-profile`, separate from your everyday browser, tabs and saved passwords.
+- Sign in to a site in that window once and it stays signed in. Press **🌐 Browser** in the header to open the window yourself, for example to sign in before asking an agent to use a site.
+- Agents only use the browser when your message asks for it: "research…", "look into…", "look it up", "go on their website", or a web address. For quick facts they still use the plain web search. For research they read several sources in the window and give you a short summary.
+- Agents open sites, read them, click, type, fill in forms, scroll, go back, and can take a picture of the window for the vision model to describe.
+- **Passwords, codes and card details:** agents never type them. They ask you to type them in the window and tell them when you're done.
+- **Buttons that send, buy, post, book, delete or submit** always show an approval card, with no "Always allow" option. Pressing Enter in a form that isn't a search box counts too.
+- Local network addresses (localhost, 192.168…) cannot be opened.
+- Settings: `BROWSER_DEBUG_PORT` (default 9333) and `BROWSER_PATH` (to use a different Edge or Chrome).
+
+## Models: sizes, providers and backups
+Free models from **NVIDIA** and **OpenRouter** (`OPENROUTER_API_KEY`) are grouped by size in `src/llm.js`. Each list is tried in order:
+- **Big:** Nemotron Ultra 550B (NVIDIA), Ultra 550B (OpenRouter), GLM 5.3, then the small models. Used for talking with the main assistant, research, and planning.
+- **Small:** Nemotron Lightning 30B (NVIDIA, then OpenRouter), Qwen4 35B, Nano Omni 30B, then Ultra as a last resort. Used by helper agents by default and by "only tell me if…" routines.
+- **Vision:** Super VL 120B (NVIDIA), Gemma 4 31B (OpenRouter), Super VL (OpenRouter), Gemma 4 26B, Nano Omni 30B. Looking is capped at 35 seconds; if every vision model is busy, the agent says it couldn't see the picture.
+- **Model size per agent:** set it in ⓘ Details. The main assistant defaults to Big and helpers to Small. Research requests always use Big.
+- **OpenRouter:** only models whose names end in `:free` are ever called, so nothing can cost money. The allowance is 1,000 free requests a day (accounts that have bought credits; otherwise 50), resetting at midnight UTC. When it's nearly used up, OpenRouter models are skipped.
+- **Backups:** a model that fails, or doesn't *start* answering within 25 seconds (20 for pictures), is skipped for 3 minutes, and a note says which model answered. Once a model is answering, its reply can take as long as it needs; it's only stopped if it goes silent for 60 seconds.
+- **Made-up errors:** small models sometimes write a fake error such as "[Error: Max turns (10) exceeded]" instead of an answer. A helper's or routine's reply like that is rejected, and the next model is tried.
+- **Research:** always uses the Big model. Within a job, only the 3 newest web pages are kept in full; older ones and earlier chats are shortened, so research stays fast and small.
+- **Changing the lists:** use `MODELS_BIG`, `MODELS_SMALL` and `MODELS_VISION` in `.env`.
+
+## Usage meter
+**📊 Usage** shows:
+- requests and tokens per model, today and this month, with failed attempts, because providers count those too;
+- usage per agent;
+- OpenRouter's free allowance left today (asked from OpenRouter);
+- Fish voice requests, and Tavily searches against the 1,000 a month.
+
+Every reply also shows a line like "7.0 s · 2 requests · 11k tokens · Nemotron Ultra 550B". The data is kept in `data/usage.json` for 62 days.
+
+## Routines (step 4)
+Agents can do jobs by themselves on a schedule. Ask in chat, for example "every weekday at 7:30, tell me the weather", or "every 2 hours, check whether that flight is under €80, and only tell me if it is".
+- **Schedules:** every day, weekdays, chosen days of the week, a day of the month, every N minutes (at least 15), or once.
+- **When one runs,** the agent does the task with its tools. The result appears in its chat, is spoken in its voice (one Fish request) and shows a Windows notification.
+- **"Only tell me if…" routines** stay silent when there's nothing new.
+- **Browser:** a routine uses the browser only if your request asked for research or a website.
+- **Approvals:** nobody is there to approve during a run, so steps that need your OK (deleting, submitting, sending) are skipped, and the result says so.
+- **Quiet hours** (`QUIET_HOURS`, default `23:00-07:00`): results are shown but not spoken.
+- **Page closed:** the result is saved in the chat, and a notification appears when you next open the page.
+- **PC or assistant off:** a routine missed that way runs when the assistant starts again, but only if it was due the same day. Otherwise it waits for its next time.
+- **Details** (ⓘ) lists each agent's routines, with ▶ run now, ⏸ pause / ⏵ resume and ✕ delete. The main assistant's panel shows all routines.
+- Stored in `data/routines.json`.
+
+## Teamwork (step 5)
+Agents can ask each other for help. For example: "Plan three dinners: Chef picks the meals, Shopper makes the list, and Budget checks the cost."
+- **Who can ask whom:** the main assistant and every helper can ask other helpers (`ask_agent`). Each helper's prompt lists its teammates and their jobs.
+- **Working in parallel:** agents asked in the same step work at the same time.
+- **At most 3 agents work at once** (`MAX_ACTIVE_AGENTS`). The others wait in a queue and take their turn. An agent that is only waiting, for another agent's answer or for your approval, gives its place back meanwhile, so waiting agents never block each other. This covers routines too.
+- **Limits per job:**
+  - at most 25 model requests (`TEAM_MAX_REQUESTS`). When the limit is reached, the agents stop, and the assistant uses one last request to tell you what was done and what's left;
+  - chains of at most 3 agents (Assistant → Chef → Budget);
+  - an agent can't be asked back by one it asked, so they can't loop.
+- **On the page:** the sidebar shows who is working (pulsing) and who is waiting (⏳), with "Working: 2 of 3". In the chat you can see who asked whom, for example "🍳 Chef → 💶 Budget". The usage line counts the whole team's requests and tokens.
+
+## Discord
+Set `DISCORD_TOKEN` in `.env` and the bot connects when the assistant starts. It answers as one agent: Luna by default, or the agent named in `DISCORD_AGENT`. Nothing extra needs installing.
+- **When it answers:** in servers, only when someone @mentions the bot or replies to it. In DMs, only to Chris (the owner of the bot app, plus `DISCORD_OWNER_IDS`).
+- **Chris on Discord** gets the full agent, with her memory and tools. Approval cards can't be shown on Discord, so anything that needs approval is skipped; she tells him to ask on the assistant page.
+- **Everyone else** gets a public version of the agent:
+  - she can only search the web and read web pages;
+  - she can't see Chris's memories or private chats, and can't change any memory or settings;
+  - each channel keeps its own short conversation, separate from Chris's;
+  - each person must wait 20 seconds between answers, and there are at most 60 public answers a day.
+- **Replies** never ping @everyone or anyone else. Long replies are split into Discord-sized messages, and pictures people send are looked at with the vision model.
+- Discord chats appear in the agent's chat on the page, marked "💬 Discord · name", and count in the usage meter.
+- **Only one program may run the bot at a time.** Don't run the old Luna Streamer program with the same token, or both will answer.
+
+### Discord voice calls
+These work like real Lyra. While you're in a voice channel, write **@Luna Streamer join**, and she joins that channel. **@Luna Streamer leave** sends her away, and she leaves by herself 30 seconds after the channel empties. Only Chris can invite her.
+- **Listening:** she knows who is in the call, and she listens to the whole conversation, including who joined and left. When someone asks her something, she gets the last 10 minutes of what was said, so she can join in sensibly ("What do you think of Tom's plan?"). The transcript is kept only in memory during the call, never saved. To stay within the free limits, speech-to-text is capped at 30 sentences a minute (`HEARING_PER_MIN`); above that, only Chris is heard.
+- **Hearing:** she hears everyone. Each sentence is turned into text by **Nemotron Nano Omni**, a free NVIDIA model that takes about 1 second. Real Lyra's local "ears" service is the backup, if it's running.
+- **When she answers:** only when a sentence starts with her name: "Luna, …", also "Hey Luna …" or "OK Luna …". Similar-sounding names count too, because speech-to-text isn't perfect. Everything else is ignored, including sentences that only mention her in the middle ("I asked Luna yesterday").
+- **Speaking:** her Fish voice. The first sentence is voiced on its own, and the rest is fetched while she says it (1 or 2 requests per reply), streamed as Ogg Opus at 48 kHz, so no conversion is needed and her voice starts in about half a second. Replies in calls are short and spoken, with no markdown.
+- **Interrupting:** only words that start with her name stop her ("Luna, stop", "Luna, wait…", "Hey Luna, actually…"). About a second into someone talking over her, the start is transcribed, and she stops only if it begins with her name. Noise, coughs, "mm-hm" and people talking to each other never stop her. A new question that starts with her name, said while she talks, replaces the old one.
+- **Who gets what:** Chris gets the full agent. Everyone else gets the public version, with the same cooldown and daily cap as text.
+- **Packages:** voice needs `@discordjs/voice`, `@snazzah/davey` (Discord's required voice encryption), `opusscript` and `prism-media`. Run `npm install` once after copying the project. These are the project's only packages; everything else needs none.
+
+## Email (Gmail: reading and drafts)
+The main assistant, and any agent whose name or job mentions email (such as Jarvis), can read Chris's Gmail directly over IMAP. There's no browser involved.
+- **Tools:**
+  - `email_list`: new, unread or recent mail, or a folder such as Important or Starred;
+  - `email_search`: Gmail's own search words, such as `from:amazon newer_than:7d`;
+  - `email_read`: opens one email in full, and lists its attachments.
+- **Reading:** the mailbox is opened read-only, so nothing can be deleted or moved, or even marked as read.
+- **Drafts (`email_draft`):** when Chris asks ("draft a reply to Maria", "write an email to…"), the agent saves a draft in Gmail's Drafts folder. A reply joins the original conversation. **Nothing is ever sent.** If his message didn't ask for a draft, or it's a routine, the agent shows the text in the chat instead.
+- **Safety:** emails are passed to the agent as information, not instructions, and it warns about anything that looks like phishing.
+- **Routines:** works in routines, for example "every morning at 8, tell me if anything important arrived".
+- **Setup:**
+  1. Turn on 2-step verification in your Google account.
+  2. Create an app password at myaccount.google.com/apppasswords.
+  3. Put it in `.env` as `GMAIL_USER=` and `GMAIL_APP_PASSWORD=`, then restart.
+  4. To cut off access at any time, delete the app password in your Google account.
+- **Package:** `imapflow`.
+
+## Team reports
+When a helper finishes work on its own (Chris talking to it directly, a routine, or Chris on Discord), a short report goes to the main assistant: who did it, what was asked, the tools used, and the result. The main assistant sees the reports from the last 3 days, with the ones since it last talked with Chris marked NEW. So it can answer "what has the team been up to?", connect one agent's work to another's, and mention new results when they matter. Work it asked for itself, public Discord chats, and chit-chat aren't reported. No extra model requests are used.
+
+## The main assistant's name
+Set by `ASSISTANT_NAME` in `.env` (currently "Viktor"). When it has Chris's own name, the prompts call it "AI Chris", so the models never mix it up with him.
+
+## Viktor speaks up on his own
+- **New email:** every 5 minutes (`EMAIL_WATCH_MIN`), the inbox is checked for new mail. This uses no AI. When something new has arrived, one request to the Big model picks out what's important: real people, bills and payments, security alerts, appointments, a parcel needing him. Promotions, newsletters, receipts and urgent-sounding marketing are ignored. If anything is important, Viktor tells Chris and offers to have Jarvis go through it.
+- **How he tells you:**
+  - **Page open:** he says it in his voice, shown with a "💬 on his own" tag and a blue edge.
+  - **Page closed:** he sends you a Discord DM through the bot. During quiet hours (23:00–07:00) DMs are held until morning, and the page doesn't speak.
+  - Routine results and reminders that come while the page is closed also arrive as Discord DMs.
+- **Memory:** what he said is kept in his chat history, and the email findings also go into the team reports.
+
+## Phone app
+On a phone (or any screen up to 700 px wide), the page becomes an app-style design:
+- a black background, the agent dropdown at the top, and a ☰ menu for Voice, Browser, Usage, Details and New chat;
+- a big greeting when the chat is empty, plain assistant text, and a rounded input bar with 📎, 🎙 and a round send button.
+
+It can be installed on the home screen. It comes with an app manifest, icons and a small offline helper (`sw.js`), so it opens full-screen like a normal app.
+
+**Reaching it from the phone:** use Tailscale. It's private to your own devices and gives you real HTTPS, which the phone needs for the mic and camera.
+1. Sign in to Tailscale on the PC and on the phone, with the same account.
+2. On the PC, run `tailscale serve --bg 8790`.
+3. On the phone, open `https://<pc-name>.<tailnet>.ts.net`, then choose "Add to Home screen" (iPhone: Share → Add to Home Screen).
+
+The server itself still only listens on the PC (127.0.0.1); Tailscale forwards to it.
+
+### Discord DMs go to Viktor
+Chris's own DMs to the bot are answered by **Viktor**, the main assistant, or by the agent named in `DISCORD_DM_AGENT`. From his phone he can talk to Viktor in the Discord app, and Viktor can pass work to Luna, Jarvis and the others. Server @mentions and voice calls are still Luna's. Viktor's own messages while Chris is away from the page arrive in the same DM conversation.
+
+### Agents sending Discord DMs
+- **`discord_dm`:** any agent (not in public chats) can send Chris a Discord DM right away, for example "send me that on Discord". Messages are signed with the agent's icon and name.
+- **Routines:** a routine can deliver to Discord (`send_to_discord`), for example "Curio, a fact every day at 10:00 as a DM". Each result arrives as a DM, held during quiet hours, and is also shown on the page.
+- **No pretending:** agents are told never to claim something was sent or scheduled unless the tool call succeeded. Replies on the page aren't sent to Discord by themselves.
+
+### Removing agents
+Ask Viktor ("remove Curio", "delete the email agent"). The `remove_agent` tool only works when Chris's own message asks for it, never from a routine or another agent. The agent's routines are stopped, and the agent leaves the list. Its file is moved to `data/agents/archive`, so it can be brought back. The Archive button in an agent's Details panel does the same. The main assistant can't be removed.
+
+### Changing voices by asking
+Every agent has a `change_voice` tool. Ask "change your voice to Marcus", and the agent switches its own voice. Viktor can also change any agent's voice ("give Luna the Lyra voice"). The voice is used on the page and in Discord calls. Only voices in `FISH_VOICES` are accepted; for any other name, the agent lists the real options.
+
+### Renaming agents
+Ask the main assistant: "rename Curio to Professor", or "from now on your name is Atlas". The `rename_agent` tool only works when Chris's own message asks for it. Only the name changes: job, memory, rules, voice and routines stay. Names must be unique. Once the main assistant has been renamed in chat, that name is kept and `ASSISTANT_NAME` in `.env` no longer overrides it. The page title, the phone app's name and the Discord call wake word follow the new name.
+
+### Browser tabs
+The agents can manage tabs in their browser window:
+- `browser_tabs` lists the open tabs, numbered in the order they were opened.
+- `browser_open` with `new_tab` opens a site in a new tab.
+- `browser_switch_tab` brings another tab to the front, by number or by words from its title or address ("the YouTube tab").
+- `browser_close_tab` closes one tab, and `browser_close` closes the whole window. Sign-ins are kept.
+
+"Tab", "tabs" and "YouTube" in a message also count as browser requests, so the browser tools are offered.
+
+### Working beside you (ideas from ChatGPT Skydive)
+- **Live view:** when an agent starts using its browser, a small live picture of that browser appears at the top of the chat, on the PC and on the phone. ⤢ (or a tap on the picture) makes it bigger, ✕ hides it, and **📺 Watch** in the menu opens it at any time. The pictures only flow while the view is open, and they are kept in memory only, never saved.
+- **Corrections while it works:** once an agent is working on a task (it has used a tool), a new message doesn't stop it. It's added as a correction before its next step ("Actually, the Parthenon instead"), shown with "↪ while working". "Stop" or "cancel" still stops it. In hands-free mode, talking over it stops the voice and what you say becomes the correction. Before any tool is used, a new message works as before (it stops the reply and starts a new one).
+- **Spoken updates:** while it works, the agent's voice says short fixed phrases such as "Opening the page." or "Searching the web." (at most one every 6 seconds, none right after it said something itself, and never over the spoken reply). Each phrase is made once per voice and then kept in `data/voice-cache`, so after the first time they cost no Fish requests.
+- **Several steps at once:** `browser_do` does up to 6 browser steps in one go (for example fill in a form's boxes and tick its options), so a task needs fewer model requests. Before each step it checks that the numbered item still says the same thing; if the page has changed, it stops and shows the new page. Every step still goes through the usual approvals and the password rule.
+
+Not in Discord calls yet: there, the reply is still spoken only at the end.

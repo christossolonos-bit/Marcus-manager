@@ -1,0 +1,20 @@
+{
+  "name": "ai-chris-2026",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Live streaming assistant with voice and vision (Nemotron Ultra 550B + Super VL 120B)",
+  "scripts": {
+    "start": "node --env-file=.env src/server.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@discordjs/voice": "^0.19.2",
+    "@snazzah/davey": "^0.1.12",
+    "imapflow": "^2.15.0",
+    "opusscript": "^0.0.8",
+    "prism-media": "^1.3.5"
+  }
+}
