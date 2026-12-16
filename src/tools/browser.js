@@ -18,12 +18,26 @@ const EDGE_PATHS = [
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
 ];
 
+let settingsFile = '';
+let speed = 'fast'; // 'fast': shorter waits and several steps at once; 'careful': one step at a time, full waits
+
 export function initBrowser(dataDir) {
   profileDir = path.join(dataDir, 'browser-profile');
+  settingsFile = path.join(dataDir, 'settings.json');
+  try { speed = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).browserSpeed === 'careful' ? 'careful' : 'fast'; } catch { /* default */ }
   port = Number(process.env.BROWSER_DEBUG_PORT || 9333);
   exe = process.env.BROWSER_PATH || EDGE_PATHS.find((p) => fs.existsSync(p)) || '';
 }
 export const browserAvailable = () => !!exe;
+export const getSpeed = () => speed;
+export function setSpeed(v) {
+  speed = v === 'careful' ? 'careful' : 'fast';
+  let all = {};
+  try { all = JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch { /* new file */ }
+  fs.writeFileSync(settingsFile, JSON.stringify({ ...all, browserSpeed: speed }, null, 2));
+  return speed;
+}
+const fast = () => speed === 'fast';
 
 /** Runs browser jobs one at a time, so two agents never click in the same window at once. */
 export function withBrowser(job) {
@@ -131,17 +145,17 @@ async function evaluate(fnSource, ...args) {
 
 async function settle(ms = 15000) {
   const end = Date.now() + ms;
-  await sleep(400);
+  await sleep(fast() ? 200 : 400);
   while (Date.now() < end) {
     try { if (await evaluate(() => document.readyState) === 'complete') break; } catch { /* navigating */ }
-    await sleep(300);
+    await sleep(fast() ? 150 : 300);
   }
-  await sleep(600);
+  await sleep(fast() ? 250 : 600);
 }
 
 /** After a click, a link may have opened a new tab: follow it. */
 async function followNewTab(before) {
-  await sleep(500);
+  await sleep(fast() ? 250 : 500);
   const now = await pages();
   const fresh = now.find((t) => !before.has(t.id));
   if (fresh) {
@@ -469,3 +483,71 @@ export async function liveFrame(after = 0, waitMs = 2500) {
 
 /** For browser_do: what an item line says, without its number or where it is on the page. */
 export const itemLabel = (line) => String(line || '').replace(/^\[\d+\]\s*/, '').replace(/\s*\((above|below, scroll down)\)$/, '').replace(/\s*\[(ticked|not ticked|chosen: .*|contains: .*)\]$/, '');
+
+// ---------- Chris takes over ----------
+// While Chris has the browser, the agents don't touch it: their next browser step waits until he gives it back.
+// He can use the window on the PC, or the live view in the chat page (taps become clicks, and he can type).
+const hold = { on: false, reason: '', since: 0, waiters: [], listeners: [] };
+export const isHeld = () => hold.on;
+export const holdState = () => ({ on: hold.on, reason: hold.reason, since: hold.since });
+export function onHoldChange(fn) { hold.listeners.push(fn); }
+export function holdBrowser(reason = '') {
+  if (!hold.on) { hold.on = true; hold.since = Date.now(); }
+  hold.reason = reason;
+  for (const f of hold.listeners) f(holdState());
+}
+export function releaseBrowser() {
+  if (!hold.on) return false;
+  hold.on = false; hold.reason = '';
+  for (const w of hold.waiters.splice(0)) w();
+  for (const f of hold.listeners) f(holdState());
+  return true;
+}
+/** Waits until Chris gives the browser back, `stop()` says to stop waiting, or the time runs out. Returns why. */
+export function waitReleased({ signal, maxMs = 15 * 60 * 1000, stop } = {}) {
+  return new Promise((resolve) => {
+    if (!hold.on) return resolve('released');
+    const end = (why) => { clearInterval(t); clearTimeout(to); resolve(why); };
+    const t = setInterval(() => {
+      if (signal?.aborted) end('stopped');
+      else if (stop?.()) end('message');
+    }, 400);
+    const to = setTimeout(() => end('timeout'), maxMs);
+    hold.waiters.push(() => end('released'));
+  });
+}
+
+/** Chris's own action from the live view (only while he has the browser). x and y are 0..1 of the picture. */
+export async function remote(action, { x, y, text, key, direction } = {}) {
+  if (!hold.on) throw new Error('Take over the browser first.');
+  await ensure();
+  if (action === 'click') {
+    const vp = await evaluate(() => ({ w: innerWidth, h: innerHeight }));
+    const px = Math.max(0, Math.min(1, Number(x))) * vp.w, py = Math.max(0, Math.min(1, Number(y))) * vp.h;
+    const before = new Set((await pages()).map((t) => t.id));
+    for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+      await send('Input.dispatchMouseEvent', { type, x: px, y: py, button: 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
+    }
+    await followNewTab(before);
+  } else if (action === 'type') {
+    await send('Input.insertText', { text: String(text || '').slice(0, 2000) }); // never logged
+  } else if (action === 'key') {
+    const k = { Enter: [13, '\r'], Backspace: [8, ''], Tab: [9, ''], Escape: [27, ''] }[key];
+    if (!k) throw new Error('Unknown key');
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: k[0], text: k[1] || undefined });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: k[0] });
+  } else if (action === 'scroll') {
+    await evaluate((d) => scrollBy(0, (d === 'up' ? -0.7 : 0.7) * innerHeight), direction);
+  } else if (action === 'back') {
+    await evaluate(() => history.back());
+  } else throw new Error('Unknown action');
+  return { ok: true };
+}
+
+// ---------- watching a page ----------
+/** The page's visible text now (for watching it), optionally after reloading it. */
+export async function pageText({ reload = false } = {}) {
+  await ensure();
+  if (reload) { await send('Page.reload', { ignoreCache: true }); await settle(15000); }
+  return evaluate(() => ({ text: String(document.body?.innerText || '').replace(/\s+/g, ' ').trim(), url: location.href, title: document.title }));
+}

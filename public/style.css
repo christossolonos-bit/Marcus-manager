@@ -233,3 +233,19 @@ button.danger { border-color: #6b2f36; color: #ffb3b3; background: transparent; 
   .live-screen { height: 190px; }
   .live-view.big .live-screen { height: 55vh; }
 }
+.live-view.held { border-color: #f5b84c; }
+.live-view.held .live-dot { background: #f5b84c; animation: none; }
+.live-view.held .live-screen img { cursor: crosshair; }
+.live-reason { padding: 6px 10px; font-size: 13px; background: rgba(245,184,76,.14); color: #f8d28a; }
+.live-reason[hidden], .live-controls[hidden] { display: none; }
+.live-controls { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; background: var(--panel2); min-width: 0; }
+.live-controls input { flex: 1 1 140px; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; color: var(--text); font: inherit; }
+.live-controls button { padding: 4px 9px; }
+.live-tap { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; border: 2px solid #f5b84c; pointer-events: none; animation: tap .5s forwards; }
+@keyframes tap { to { transform: scale(1.8); opacity: 0; } }
+@media (max-width: 700px) {
+  .live-controls input { font-size: 16px; }
+  /* on the phone the big view is as tall as the page picture, without black bars */
+  .live-view.big .live-screen { height: auto; min-height: 120px; }
+  .live-view.big .live-screen img { height: auto; max-height: 60vh; }
+}

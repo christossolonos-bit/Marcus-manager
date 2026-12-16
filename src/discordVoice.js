@@ -23,14 +23,18 @@ const REMEMBER_MS = 10 * 60 * 1000; // the call's transcript keeps the last 10 m
 
 const sessions = new Map(); // guildId -> Session
 let nameOf = () => 'Luna', replyFn = null, voiceFor = null;
+let isWorking = () => false, steerFn = () => false, clipFor = async () => null;
 
 /**
  * reply({ text, owner, who, user, guild, people, recent }) -> reply text (the agent's turn, in a call)
  *   people: names of everyone in the call; recent: what was said lately ("Name: words" lines)
  * speak(text, signal) -> Ogg Opus stream (one Fish request)
  */
-export function initDiscordVoice({ name, reply, speak }) {
+export function initDiscordVoice({ name, reply, speak, working, steer, clip }) {
   nameOf = typeof name === 'function' ? name : () => name; replyFn = reply; voiceFor = speak;
+  if (working) isWorking = working;
+  if (steer) steerFn = steer;
+  if (clip) clipFor = clip;
   dc.setCommandHook(command);
   dc.setVoiceStateHook(({ guild, user, before, after }) => {
     const s = sessions.get(guild);
@@ -174,6 +178,12 @@ class Session {
     this.note(owner ? `${who} (Chris)` : who, text, at); // she listens to everything, and answers only when called
     if (named(text) && STOP.test(text) && text.split(/\s+/).length <= 6) { this.interrupt(); return; }
     if (!startsWithName(text)) return; // only sentences that start with her name are for her
+    // Chris while she works on a task ("Luna, the other one"): a correction; she keeps working.
+    if (owner && isWorking() && steerFn(text)) {
+      if (this.speaking) this.player.stop(true); // a short update was playing
+      console.log('[voice-call] Chris corrected the task');
+      return;
+    }
     if (this.speaking || this.abort) this.interrupt(); // "Luna, wait, …" while she talks: stop and answer the new one
     if (!owner && dc.publicTurn(userId) !== 'ok') return;
     console.log(`[voice-call] ${owner ? 'Chris' : 'someone'} spoke to ${nameOf()} (${text.length} chars)`);
@@ -191,7 +201,9 @@ class Session {
     // what was said before this sentence (the sentence itself is the message)
     const recent = this.transcript.filter((l) => !(l.text === text)).slice(-25)
       .map((l) => `${l.who}: ${l.text}`).join('\n').slice(-2500);
-    const reply = await replyFn({ text, owner, who, user: userId, guild: this.guild, signal: abort.signal, people: await this.people(), recent });
+    const said = { last: '', at: 0, count: 0 };
+    const onWorking = (tool) => this.progress(tool, said, abort.signal);
+    const reply = await replyFn({ text, owner, who, user: userId, guild: this.guild, signal: abort.signal, people: await this.people(), recent, onWorking });
     if (!reply || abort.signal.aborted || !sessions.has(this.guild)) return;
     this.note(nameOf(), reply);
     // The first sentence is voiced on its own so she starts talking sooner; the next piece is fetched
@@ -211,6 +223,17 @@ class Session {
     }
   }
 
+  /** A short spoken update while she works ("Opening the page."): cached clips, at most one every 6 s, never over speech. */
+  async progress(tool, said, signal) {
+    const now = Date.now();
+    if (said.count >= 6 || said.last === tool || now - said.at < 6000 || this.speaking) return;
+    said.last = tool; said.at = now; said.count++;
+    const buf = await clipFor(tool);
+    if (!buf || signal.aborted || this.speaking || !sessions.has(this.guild)) return;
+    const { Readable } = await import('node:stream');
+    this.player.play(createAudioResource(Readable.from([buf], { objectMode: false }), { inputType: StreamType.OggOpus }));
+  }
+
   /** The first second of someone talking while she speaks: stop her only if it starts with her name. */
   async earlyCheck(userId, audio) {
     if (loudness(audio) < 0.01) return; // a click or hiss
@@ -220,6 +243,8 @@ class Session {
     this.hearTimes.push(at);
     const text = await hear(audio).catch(() => '');
     if (text && this.speaking && startsWithName(text)) {
+      // while she works on a task only the update stops; what was said is handled when the sentence ends
+      if (isWorking()) { this.player.stop(true); return; }
       console.log('[voice-call] interrupted by name');
       this.interrupt();
     }

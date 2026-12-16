@@ -28,6 +28,7 @@
     <div class="head-actions">
       <label class="toggle" title="Read replies aloud"><input type="checkbox" id="speakToggle" checked> Voice</label>
       <select id="voiceSelect" title="Speaking voice"></select>
+      <select id="speedPick" title="How the agents work in the browser"><option value="fast">⚡ Browser: fast</option><option value="careful">🐢 Browser: careful</option></select>
       <button id="watchBtn" class="ghost" title="Watch the agents' browser live in this page">📺 Watch</button>
       <button id="browserBtn" class="ghost" title="Open the agents' own browser window, e.g. to sign in to a site for them">🌐 Browser</button>
       <button id="usageBtn" class="ghost" title="Requests and tokens used today and this month">📊 Usage</button>
@@ -49,10 +50,21 @@
       <div id="liveView" class="live-view" hidden>
         <div class="live-head">
           <span class="live-dot"></span><span id="liveTitle" class="live-title">Browser</span>
+          <button type="button" id="liveHold" class="ghost" title="Take the browser over: the agents wait until you give it back">✋ Take over</button>
           <button type="button" id="liveBig" class="ghost" title="Bigger / smaller">⤢</button>
           <button type="button" id="liveClose" class="ghost" title="Hide the live view">✕</button>
         </div>
+        <div id="liveReason" class="live-reason" hidden></div>
         <div class="live-screen"><img id="liveImg" alt="Live view of the agents' browser"><div id="liveEmpty" class="live-empty">Connecting to the browser…</div></div>
+        <form id="liveControls" class="live-controls" hidden autocomplete="off">
+          <input id="liveText" type="text" placeholder="Type into the browser…" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button type="submit" title="Type it">Type</button>
+          <button type="button" data-key="Enter" title="Press Enter">⏎</button>
+          <button type="button" data-key="Backspace" title="Delete one letter">⌫</button>
+          <button type="button" data-scroll="up" title="Scroll up">↑</button>
+          <button type="button" data-scroll="down" title="Scroll down">↓</button>
+          <button type="button" data-back="1" title="Back">←</button>
+        </form>
       </div>
       <div id="messages" class="messages"></div>
 

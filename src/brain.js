@@ -8,6 +8,7 @@ import { WORK_TOOLS, WORK_TOOL_NAMES, EMAIL_TOOLS, DISCORD_TOOLS, discordReady, 
 import { workspaceOf } from './tools/files.js';
 import { takePlace } from './team.js';
 import { listRoutines, deleteRoutine, scheduleLabel } from './routines.js';
+import { getSpeed } from './tools/browser.js';
 import { discordStatus, ownerCalls } from './discord.js';
 import { callSummary } from './discordVoice.js';
 
@@ -80,13 +81,18 @@ function systemPrompt(a, pub) {
     const rts = listRoutines();
     const routinesNow = `Routines set up right now (the truth: anything not listed here does NOT happen on its own, whatever an agent's job text says):\n${rts.length ? rts.map((r) => `- "${r.title}" by ${store.getAgent(r.agentId)?.name || r.agentId}, ${scheduleLabel(r.schedule)}${r.paused ? ' [paused]' : ''}${r.discord ? ', sent as a Discord DM' : ''}`).join('\n') : '(none)'}`;
     return [read('persona.md').replaceAll('{{NAME}}', promptName(a)), SAME_NAME(a), read('main-agents.md').replaceAll('{{VOICES}}', voices),
-      `Chris's helper agents right now:\n${list}`, routinesNow, read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), pub ? PUBLIC_NOTE(a, pub.who) : memoryBlock(a), pub ? '' : teamNews(a), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
+      `Chris's helper agents right now:\n${list}`, routinesNow, read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? PUBLIC_NOTE(a, pub.who) : memoryBlock(a), pub ? '' : teamNews(a), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
   }
   return [read('agent.md').replaceAll('{{NAME}}', a.name).replaceAll('{{ICON}}', a.icon).replaceAll('{{MAIN}}', promptName(store.getAgent('main'))),
     `Your job:\n${a.job}`, a.sources ? `Your sources / what you work from:\n${a.sources}` : '',
     teammates(a),
-    read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), pub ? PUBLIC_NOTE(a, pub.who) : memoryBlock(a), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
+    read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? PUBLIC_NOTE(a, pub.who) : memoryBlock(a), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
 }
+
+// The browser speed Chris chose (this overrides anything said about speed earlier in the chat).
+const speedLine = () => getSpeed() === 'careful'
+  ? 'Browser speed setting now: CAREFUL. Do one browser step at a time and check the page after each.'
+  : 'Browser speed setting now: FAST. Whenever the next steps are clear from the page you see (filling in several boxes, ticking options, typing a search and pressing Enter), do them together in ONE browser_do call instead of separate calls.';
 
 function teammates(a) {
   const others = store.listAgents().filter((x) => !x.main && x.id !== a.id);
@@ -316,7 +322,8 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
   const withTeam = [...all, ...mail, ...(discordReady() ? DISCORD_TOOLS : []), ...TEAM_TOOLS];
   // pub: someone other than Chris (Discord). They only get web search and reading pages.
   const tools = pub ? WORK_TOOLS.filter((t) => ['web_search', 'read_webpage'].includes(t.function.name))
-    : browser ? withTeam : withTeam.filter((t) => !t.function.name.startsWith('browser_'));
+    : browser ? withTeam.filter((t) => !(t.function.name === 'browser_do' && getSpeed() === 'careful'))
+    : withTeam.filter((t) => !t.function.name.startsWith('browser_'));
   const messages = [
     { role: 'system', content: systemPrompt(agent, pub) },
     ...historyMessages(agent, pub),
@@ -328,7 +335,7 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
   const usage = newUsage(extraUsage);
   const topLevel = !job;
   job ||= { requests: 0, max: TEAM_MAX_REQUESTS(), limitSaid: false };
-  const ctx = { signal, onEvent, sources: [], changed: false, userText, direct: !from && !routine, browser, usage, job, chain: [...(chain || []), agent.id] };
+  const ctx = { signal, onEvent, sources: [], changed: false, userText, direct: !from && !routine, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id] };
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
   const steps = [], notes = [];

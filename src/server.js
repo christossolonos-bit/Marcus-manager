@@ -15,7 +15,7 @@ import { requestApproval, decide } from './approvals.js';
 import * as rem from './reminders.js';
 import * as rt from './routines.js';
 import { initTeam, status as teamStatus } from './team.js';
-import { initBrowser, browserAvailable, showWindow, withBrowser, liveFrame } from './tools/browser.js';
+import { initBrowser, browserAvailable, showWindow, withBrowser, liveFrame, holdBrowser, releaseBrowser, holdState, onHoldChange, remote, getSpeed, setSpeed } from './tools/browser.js';
 import { setSeer } from './tools/index.js';
 import { initDiscord, discordEnabled, discordStatus, dmOwner } from './discord.js';
 import { initDiscordVoice, voiceStatus } from './discordVoice.js';
@@ -51,6 +51,7 @@ initFiles(process.env.WORKSPACE_DIR ? path.resolve(process.env.WORKSPACE_DIR) : 
 // ---------- live events to open pages (reminders) ----------
 const clients = new Set();
 function broadcast(obj) { for (const c of clients) c.write(`data: ${JSON.stringify(obj)}\n\n`); }
+onHoldChange((h) => broadcast({ type: 'browser-hold', ...h }));
 // who is working and who is waiting for a turn (3 at a time), for the sidebar
 initTeam((st) => broadcast({ type: 'team', ...st }));
 
@@ -359,6 +360,18 @@ async function route(req, res) {
     t.inbox.push(said);
     return sendJson(res, 200, { ok: true });
   }
+  // Chris takes the browser over (the agents wait), gives it back, and uses it from the live view.
+  if (method === 'POST' && pathname === '/api/browser/hold') { holdBrowser('Chris took over'); return sendJson(res, 200, holdState()); }
+  if (method === 'POST' && pathname === '/api/browser/release') { releaseBrowser(); return sendJson(res, 200, holdState()); }
+  if (method === 'POST' && pathname === '/api/browser/remote') {
+    const b = await readBody(req);
+    try { return sendJson(res, 200, await remote(String(b.action || ''), b)); } catch (e) { return sendJson(res, 409, { error: e.message }); }
+  }
+  if (method === 'POST' && pathname === '/api/settings') {
+    const b = await readBody(req);
+    if (b.browserSpeed) broadcast({ type: 'settings', browserSpeed: setSpeed(b.browserSpeed) });
+    return sendJson(res, 200, { browserSpeed: getSpeed() });
+  }
   // Live view of the agents' browser: the newest picture, waiting briefly for a newer one than ?after=
   if (method === 'GET' && pathname === '/api/browser/live') {
     if (!browserAvailable()) return sendJson(res, 404, { error: 'Microsoft Edge was not found.' });
@@ -386,7 +399,7 @@ async function route(req, res) {
   }
   if (method === 'GET' && pathname === '/api/config') {
     const t = tiers();
-    return sendJson(res, 200, { name: store.getAgent('main')?.name || cfg.name, discord: { ...discordStatus(), calls: voiceStatus().length }, models: { big: t.big.map(shortName), small: t.small.map(shortName), vision: t.vision.map(shortName) }, voice: voiceEnabled(), voices: voiceList().map((v) => v.name) });
+    return sendJson(res, 200, { name: store.getAgent('main')?.name || cfg.name, discord: { ...discordStatus(), calls: voiceStatus().length }, models: { big: t.big.map(shortName), small: t.small.map(shortName), vision: t.vision.map(shortName) }, voice: voiceEnabled(), voices: voiceList().map((v) => v.name), browserSpeed: getSpeed(), browserHold: holdState() });
   }
   if (method === 'GET' && pathname === '/api/usage') {
     const u = usageSummary();
@@ -466,12 +479,19 @@ const server = http.createServer(async (req, res) => {
 // ---------- Discord ----------
 // Messages to the bot go to one agent (DISCORD_AGENT, default Luna). Chris (the bot's owner) gets the
 // full agent; anyone else gets a public version: web search only, no private memory or chats.
-async function discordReply({ text, pictures = [], owner, dm, who, channel, call, signal, people, recent }) {
+async function discordReply({ text, pictures = [], owner, dm, who, channel, call, signal, people, recent, onWorking }) {
   // Chris's own DMs go to Viktor (the main assistant), who can pass work to the other agents.
   // Servers and voice calls stay with the Discord agent (Luna).
   const agent = dm && owner ? (store.findAgent(process.env.DISCORD_DM_AGENT || 'main') || store.getAgent('main'))
     : store.findAgent(process.env.DISCORD_AGENT || 'luna') || store.getAgent('main');
+  // Chris writes while it is working on a task: a correction, not a new message.
+  if (owner && text && !pictures.length) {
+    const t = steering.get(agent.id);
+    if (t && t.working && !t.closed) { t.inbox.push(text); return call ? '' : '↪ Got it, adjusting.'; }
+  }
   const release = await takeTurn(agent.id);
+  const steer = owner ? { inbox: [], working: false, closed: false } : null;
+  if (steer) steering.set(agent.id, steer);
   try {
     let userContent = text || '(sent a picture without saying anything)';
     if (pictures[0]) {
@@ -490,12 +510,16 @@ async function discordReply({ text, pictures = [], owner, dm, who, channel, call
       : owner ? `[On Discord${dm ? ', a DM' : ''}: this is Chris. He can't see approval cards here, so anything that needs his approval is skipped; tell him to ask on the assistant page for that.]`
       : `[Discord message from ${who}]`;
     const { text: reply } = await runTurn(agent.id, `${head}\n${userContent}`, {
-      source: 'discord', approve: async () => 'away', signal,
+      source: 'discord', approve: async () => 'away', signal, steer,
+      onEvent: (ev) => { if (ev.type === 'working') onWorking?.(ev.tool); },
       pub: owner ? undefined : { channel: call ? `voice:${call}` : channel, who },
     });
     broadcast({ type: 'agents' });
     return reply;
-  } finally { release(); }
+  } finally {
+    if (steer) { steer.closed = true; if (steering.get(agent.id) === steer) steering.delete(agent.id); }
+    release();
+  }
 }
 
 server.listen(cfg.port, '127.0.0.1', () => {
@@ -511,8 +535,12 @@ server.listen(cfg.port, '127.0.0.1', () => {
     // Voice calls: the same agent, heard with Nano Omni and speaking with her Fish voice.
     initDiscordVoice({
       name: () => store.findAgent(a.id)?.name || a.name, // follows a rename
-      reply: ({ text, owner, who, guild, signal, people, recent }) => discordReply({ text, owner, who, call: guild, signal, people, recent }),
+      reply: ({ text, owner, who, guild, signal, people, recent, onWorking }) => discordReply({ text, owner, who, call: guild, signal, people, recent, onWorking }),
       speak: (text, signal) => fishOpusStream(text, voiceIdFor(store.findAgent(a.id)?.voice), signal),
+      // while she works on a task in the call: Chris's "Luna, …" is a correction, and short updates are spoken
+      working: () => { const t = steering.get(a.id); return !!(t && t.working && !t.closed); },
+      steer: (text) => { const t = steering.get(a.id); if (!t || !t.working || t.closed) return false; t.inbox.push(text); return true; },
+      clip: (tool) => PROGRESS[tool] && voiceEnabled() ? progressClip(voiceIdFor(store.findAgent(a.id)?.voice), tool, 'opus').catch(() => null) : Promise.resolve(null),
     });
   }
 });

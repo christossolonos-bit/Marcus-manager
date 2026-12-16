@@ -539,6 +539,8 @@ async function send(text) {
             taskWorking = true;
             if (ev.tool.startsWith('browser_') && ev.tool !== 'browser_close') liveView.auto();
           }
+        } else if (ev.type === 'settings') {
+          if (ev.browserSpeed) $('speedPick').value = ev.browserSpeed;
         } else if (ev.type === 'say') {
           if (controller === myController) tts.progress(ev.url, ev.text);
         } else if (ev.type === 'audio') {
@@ -809,13 +811,55 @@ const liveView = (() => {
     on = false; loop++; box.hidden = true; $('watchBtn').classList.remove('on');
     img.removeAttribute('src'); if (url) { URL.revokeObjectURL(url); url = null; }
   }
+  // ---- taking over: the agents wait; taps on the picture become clicks, and text can be typed ----
+  let held = false;
+  const holdBtn = $('liveHold'), controls = $('liveControls'), reasonEl = $('liveReason');
+  const post = (u, body) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  function setHold(h) {
+    held = !!h.on;
+    box.classList.toggle('held', held);
+    controls.hidden = !held;
+    holdBtn.textContent = held ? '▶ Give back' : '✋ Take over';
+    holdBtn.title = held ? 'Give the browser back to the agents' : 'Take the browser over: the agents wait until you give it back';
+    const asked = held && h.reason && h.reason !== 'Chris took over';
+    reasonEl.hidden = !held;
+    reasonEl.textContent = asked ? `✋ Your turn: ${h.reason}. Tap the picture to click; press ▶ Give back when done.` : '✋ You have the browser. Tap the picture to click; press ▶ Give back when done.';
+    if (held) { dismissed = false; show(); box.classList.add('big'); }
+  }
+  holdBtn.onclick = () => post(held ? '/api/browser/release' : '/api/browser/hold').then((r) => r.json()).then(setHold);
+  img.onclick = (e) => {
+    if (!held) { box.classList.toggle('big'); return; }
+    // where the tap is on the page picture (object-fit: contain leaves bars at the sides or top)
+    const r = img.getBoundingClientRect(), nw = img.naturalWidth, nh = img.naturalHeight;
+    if (!nw || !nh) return;
+    const scale = Math.min(r.width / nw, r.height / nh), w = nw * scale, h = nh * scale;
+    const x = (e.clientX - r.left - (r.width - w) / 2) / w, y = (e.clientY - r.top - (r.height - h) / 2) / h;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return;
+    const dot = document.createElement('span'); dot.className = 'live-tap';
+    dot.style.left = `${e.clientX - r.left}px`; dot.style.top = `${e.clientY - r.top}px`;
+    img.parentElement.append(dot); setTimeout(() => dot.remove(), 600);
+    post('/api/browser/remote', { action: 'click', x, y });
+  };
+  controls.onsubmit = (e) => {
+    e.preventDefault();
+    const t = $('liveText').value; if (!t) return;
+    $('liveText').value = '';
+    post('/api/browser/remote', { action: 'type', text: t }); // goes straight to the browser, never into the chat
+  };
+  controls.onclick = (e) => {
+    const b = e.target.closest('button'); if (!b || b.type === 'submit') return;
+    if (b.dataset.key) post('/api/browser/remote', { action: 'key', key: b.dataset.key });
+    else if (b.dataset.scroll) post('/api/browser/remote', { action: 'scroll', direction: b.dataset.scroll });
+    else if (b.dataset.back) post('/api/browser/remote', { action: 'back' });
+  };
   $('liveClose').onclick = () => { dismissed = true; hide(); };
   $('liveBig').onclick = () => box.classList.toggle('big');
-  img.onclick = () => box.classList.toggle('big');
   $('watchBtn').onclick = () => { if (on) { dismissed = true; hide(); } else { dismissed = false; show(); } $('header')?.classList.remove('menu-open'); };
   // opens by itself when an agent starts using the browser, unless Chris closed it
-  return { auto() { if (!dismissed) show(); }, show, hide };
+  return { auto() { if (!dismissed) show(); }, show, hide, setHold };
 })();
+
+$('speedPick').onchange = (e) => fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ browserSpeed: e.target.value }) });
 
 $('browserBtn').onclick = async () => {
   const b = $('browserBtn'); b.disabled = true;
@@ -912,6 +956,8 @@ function listenForEvents() {
     if (ev.type === 'speakup') showSpeakup(ev);
     if (ev.type === 'routine') showRoutine(ev);
     if (ev.type === 'team') showTeam(ev);
+    if (ev.type === 'browser-hold') liveView.setHold(ev);
+    if (ev.type === 'settings' && ev.browserSpeed) $('speedPick').value = ev.browserSpeed;
   };
   // EventSource reconnects by itself after a server restart
 }
@@ -922,6 +968,8 @@ function listenForEvents() {
     CFG = await (await fetch('/api/config')).json();
     NAME = CFG.name;
     FISH = !!CFG.voice;
+    if (CFG.browserSpeed) $('speedPick').value = CFG.browserSpeed;
+    if (CFG.browserHold?.on) liveView.setHold(CFG.browserHold);
     if (FISH) {
       voiceLabel = document.createElement('span');
       voiceLabel.className = 'status';
