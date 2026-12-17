@@ -63,9 +63,56 @@ export async function findStation(query) {
   if (!list.length && q !== full) list = await ask('byname', q);
   if (!list.length) list = await ask('bytag', q.toLowerCase());
   if (!list.length) list = await ask('bycountry', q);
-  const s = list.find((x) => x.url_resolved && x.lastcheckok) || list[0];
-  if (!s) throw new Error(`No radio station matched "${q}".`);
-  return { kind: 'radio', title: s.name.trim(), url: s.url_resolved, country: s.country || '', tags: String(s.tags || '').split(',').slice(0, 3).join(', ') };
+  if (!list.length) { // several styles at once ("italian 80s"): stations tagged with all of them, then with any one
+    const words = q.toLowerCase().split(/\s+/).filter((w) => w.length > 1).slice(0, 4);
+    const r = await fetch(`https://all.api.radio-browser.info/json/stations/search?tagList=${encodeURIComponent(words.join(','))}&limit=8&hidebroken=true&order=clickcount&reverse=true`, { headers: { 'User-Agent': 'MarcusAssistant/1.0' }, signal: AbortSignal.timeout(12000) }).catch(() => null);
+    list = r?.ok ? await r.json() : [];
+    for (const w of words) { if (list.length) break; list = await ask('bytag', w); }
+  }
+  const good = list.filter((x) => x.url_resolved && x.lastcheckok);
+  const all = (good.length ? good : list.filter((x) => x.url_resolved)).slice(0, 5);
+  if (!all.length) throw new Error(`No radio station matched "${q}".`);
+  const view = (x) => ({ title: x.name.trim(), url: x.url_resolved, country: x.country || '', tags: String(x.tags || '').split(',').slice(0, 3).join(', ') });
+  // the next best matches, tried in turn if a station is silent (off air) or doesn't answer
+  return { kind: 'radio', ...view(all[0]), others: all.slice(1).map(view) };
+}
+
+/** Loudness (0..1) of raw 16-bit sound. */
+function loudness(buf) {
+  let sum = 0, n = 0;
+  for (let i = 0; i + 1 < buf.length; i += 4) { const v = buf.readInt16LE(i) / 32768; sum += v * v; n++; }
+  return n ? Math.sqrt(sum / n) : 0;
+}
+
+/**
+ * Starts a radio station and listens to its first 2 seconds: a station that sends silence (off air at night)
+ * or nothing at all is skipped for the next match. The track then names the station that really plays.
+ */
+async function openRadio(track) {
+  const { PassThrough } = await import('node:stream');
+  for (const st of [{ title: track.title, url: track.url, country: track.country, tags: track.tags }, ...(track.others || [])]) {
+    const ff = spawn(FFMPEG(), ['-hide_banner', '-loglevel', 'error', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5',
+      '-i', st.url, '-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    ff.on('error', () => {});
+    const first = [];
+    let got = 0;
+    const ok = await new Promise((resolve) => {
+      const need = 48000 * 4 * 2; // 2 seconds
+      const timer = setTimeout(() => done(false), 8000);
+      const onData = (d) => { first.push(d); got += d.length; if (got >= need) done(loudness(Buffer.concat(first)) > 0.003); };
+      function done(v) { clearTimeout(timer); ff.stdout.off('data', onData); ff.stdout.off('end', onEnd); resolve(v); }
+      const onEnd = () => done(false);
+      ff.stdout.on('data', onData); ff.stdout.once('end', onEnd);
+    });
+    if (!ok) { try { ff.kill(); } catch {} console.warn(`[music] radio "${st.title}" is silent or not answering; trying the next one`); continue; }
+    ff.stdout.pause();
+    Object.assign(track, st);
+    const out = new PassThrough();
+    out.write(Buffer.concat(first));
+    ff.stdout.pipe(out);
+    return { stream: out, stop: () => { try { ff.kill(); } catch {} } };
+  }
+  throw new Error(`None of the stations for "${track.title}" is sending sound right now (they may be off air). Try another station or style.`);
 }
 
 /**
@@ -74,6 +121,7 @@ export async function findStation(query) {
  * Returns { stream, stop }. Nothing is saved.
  */
 export async function openTrack(track) {
+  if (track.kind === 'radio') return openRadio(track);
   const procs = [];
   const warn = (who) => (d) => { const t = String(d).trim(); if (t && !/^\[download\]|^\[youtube\]|^\[info\]|^\[hlsnative\]/.test(t)) console.warn(`[music] ${who}:`, t.slice(0, 160)); };
   const ff = spawn(FFMPEG(), [
