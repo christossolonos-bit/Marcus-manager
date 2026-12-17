@@ -221,6 +221,7 @@ The agents can manage tabs in their browser window:
 
 ### Music in Discord calls
 - In a voice call, the agent can play **songs from YouTube** and **live internet radio**: "Luna, play Bohemian Rhapsody", "Luna, put on jazz radio", "Luna, add Despacito to the queue". She can also skip, pause, resume, stop, change the volume and say what's playing. "Luna, stop" stops her talking, or the music when she isn't talking (or "Luna, stop the music").
+- **Radio:** "Luna, find Greek radio stations" gives a short numbered list (by name, style, language or country, most listened first), and "play number 3" plays it. "Luna, change the station" switches to the next station from the same search, and "Luna, play Kiss FM" switches straight to that one. "Luna, turn off the radio" stops it at once.
 - The music pauses by itself while she speaks and carries on from the same place afterwards (she has two players and the call hears one at a time).
 - **Who can do what:** in a call, other people can only ask her for music, with no web searches or other tools. Chris can ask for anything.
 - **Songs** come through **yt-dlp** (with node for YouTube's player code) into **ffmpeg**; nothing is saved. yt-dlp needs to be up to date: `python -m pip install -U "yt-dlp[default]"`. A song takes about 8–10 seconds to start.

@@ -48,33 +48,56 @@ export async function findSong(query) {
   return { kind: 'youtube', id, title, channel: channel && channel !== 'NA' ? channel : '', seconds: Number(duration) || 0, length: Number(duration) ? clock(duration) : '' };
 }
 
-/** A live radio station for a name or a style ("BBC Radio 1", "jazz", "Greek"). */
-export async function findStation(query) {
-  const full = String(query || '').replace(/\b(play|put on|tune in to|listen to)\b/gi, ' ').replace(/\s+/g, ' ').trim();
-  const q = full.replace(/\b(radio|station|fm)\b/gi, ' ').replace(/\s+/g, ' ').trim() || full;
+/** A station name short enough to say ("IBIZA CHILLOUT LOUNGE - Ambient, Deep House, …" -> "IBIZA CHILLOUT LOUNGE"). */
+function shortName(name) {
+  let n = String(name || '').replace(/\s+/g, ' ').trim();
+  if (n.length <= 60) return n;
+  const cut = n.split(/\s+[-–|:]\s+|\s*[|(]\s*/)[0].trim();
+  return cut.length >= 3 && cut.length <= 60 ? cut : `${n.slice(0, 57).replace(/\s+\S*$/, '')}…`;
+}
+
+/**
+ * Radio stations for a name, a style, a language or a country ("BBC Radio 1", "jazz", "Greek", "italian 80s"),
+ * most listened first, working ones only, no duplicates. Each: { title, url, country, tags, bitrate }.
+ */
+export async function searchStations(query, limit = 10) {
+  const full = String(query || '').replace(/\b(play|put on|tune in to|listen to|find|search for|stations?)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+  const q = full.replace(/\b(radio|fm)\b/gi, ' ').replace(/\s+/g, ' ').trim() || full;
   if (!q) throw new Error('Say which station or style.');
-  const ask = async (kind, value) => {
-    const u = `https://all.api.radio-browser.info/json/stations/${kind}/${encodeURIComponent(value)}?limit=8&hidebroken=true&order=clickcount&reverse=true`;
-    const r = await fetch(u, { headers: { 'User-Agent': 'MarcusAssistant/1.0' }, signal: AbortSignal.timeout(12000) });
-    return r.ok ? r.json() : [];
+  const get = async (pathAndQuery) => {
+    const r = await fetch(`https://all.api.radio-browser.info/json/stations/${pathAndQuery}${pathAndQuery.includes('?') ? '&' : '?'}limit=${limit + 10}&hidebroken=true&order=clickcount&reverse=true`,
+      { headers: { 'User-Agent': 'MarcusAssistant/1.0' }, signal: AbortSignal.timeout(12000) }).catch(() => null);
+    return r?.ok ? r.json() : [];
   };
-  // the full name first ("BBC Radio 1"), then without "radio" ("Kiss FM" -> "Kiss"), then as a style or a country
-  let list = await ask('byname', full);
-  if (!list.length && q !== full) list = await ask('byname', q);
-  if (!list.length) list = await ask('bytag', q.toLowerCase());
-  if (!list.length) list = await ask('bycountry', q);
+  const ask = (kind, value) => get(`${kind}/${encodeURIComponent(value)}`);
+  // A name ("BBC Radio 1", "Kiss FM") and a style, language or country ("jazz", "Greek") are all looked up at once.
+  // Stations whose name has the whole phrase come first (when it is a name of 2+ words); the rest by listeners.
+  const [byFull, byShort, byTag, byLang, byCountry] = await Promise.all([
+    ask('byname', full), q !== full ? ask('byname', q) : [], ask('bytag', q.toLowerCase()), ask('bylanguage', q.toLowerCase()), ask('bycountry', q),
+  ]);
+  // a style only counts when it is one of the station's first three ("jazz" is not a Christmas station that also plays jazz)
+  const mainStyle = (x) => String(x.tags || '').toLowerCase().split(',').slice(0, 3).some((t) => t.trim().includes(q.toLowerCase()));
+  byTag.splice(0, byTag.length, ...byTag.filter(mainStyle));
+  const named = q.split(/\s+/).length >= 2 || /\bfm\b/i.test(full) ? [...byFull, ...byShort] : [];
+  let list = [...named, ...[...byFull, ...byShort, ...byTag, ...byLang, ...byCountry].filter((x) => !named.includes(x)).sort((a, b) => (b.clickcount || 0) - (a.clickcount || 0))];
   if (!list.length) { // several styles at once ("italian 80s"): stations tagged with all of them, then with any one
     const words = q.toLowerCase().split(/\s+/).filter((w) => w.length > 1).slice(0, 4);
-    const r = await fetch(`https://all.api.radio-browser.info/json/stations/search?tagList=${encodeURIComponent(words.join(','))}&limit=8&hidebroken=true&order=clickcount&reverse=true`, { headers: { 'User-Agent': 'MarcusAssistant/1.0' }, signal: AbortSignal.timeout(12000) }).catch(() => null);
-    list = r?.ok ? await r.json() : [];
+    list = await get(`search?tagList=${encodeURIComponent(words.join(','))}`);
     for (const w of words) { if (list.length) break; list = await ask('bytag', w); }
   }
   const good = list.filter((x) => x.url_resolved && x.lastcheckok);
-  const all = (good.length ? good : list.filter((x) => x.url_resolved)).slice(0, 5);
-  if (!all.length) throw new Error(`No radio station matched "${q}".`);
-  const view = (x) => ({ title: x.name.trim(), url: x.url_resolved, country: x.country || '', tags: String(x.tags || '').split(',').slice(0, 3).join(', ') });
-  // the next best matches, tried in turn if a station is silent (off air) or doesn't answer
-  return { kind: 'radio', ...view(all[0]), others: all.slice(1).map(view) };
+  const seen = new Set();
+  return (good.length ? good : list.filter((x) => x.url_resolved))
+    .filter((x) => { const k = x.name.trim().toLowerCase(); return !seen.has(k) && seen.add(k); })
+    .slice(0, limit)
+    .map((x) => ({ title: shortName(x.name), url: x.url_resolved, country: x.country || '', tags: String(x.tags || '').split(',').filter(Boolean).slice(0, 3).join(', '), bitrate: x.bitrate || 0 }));
+}
+
+/** The best station for words, with the next matches kept (tried in turn if one is silent, or for "another station"). */
+export async function findStation(query) {
+  const all = await searchStations(query, 8);
+  if (!all.length) throw new Error(`No radio station matched "${query}".`);
+  return { kind: 'radio', ...all[0], others: all.slice(1), asked: query };
 }
 
 /** Loudness (0..1) of raw 16-bit sound. */
@@ -90,7 +113,8 @@ function loudness(buf) {
  */
 async function openRadio(track) {
   const { PassThrough } = await import('node:stream');
-  for (const st of [{ title: track.title, url: track.url, country: track.country, tags: track.tags }, ...(track.others || [])]) {
+  const tries = [{ title: track.title, url: track.url, country: track.country, tags: track.tags }, ...(track.others || [])];
+  for (const [i, st] of tries.entries()) {
     const ff = spawn(FFMPEG(), ['-hide_banner', '-loglevel', 'error', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5',
       '-i', st.url, '-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     ff.on('error', () => {});
@@ -106,7 +130,7 @@ async function openRadio(track) {
     });
     if (!ok) { try { ff.kill(); } catch {} console.warn(`[music] radio "${st.title}" is silent or not answering; trying the next one`); continue; }
     ff.stdout.pause();
-    Object.assign(track, st);
+    Object.assign(track, st, { others: tries.slice(i + 1) }); // the ones after it, for "another station"
     const out = new PassThrough();
     out.write(Buffer.concat(first));
     ff.stdout.pipe(out);

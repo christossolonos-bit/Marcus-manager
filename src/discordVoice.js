@@ -12,7 +12,7 @@ import OpusScript from 'opusscript';
 import * as dc from './discord.js';
 import { hear, loudness } from './hearing.js';
 import { voicePieces } from './voice.js';
-import { findSong, findStation, openTrack, describe } from './music.js';
+import { findSong, findStation, searchStations, openTrack, describe } from './music.js';
 
 const FRAME_MS = 20;               // Discord sends one Opus packet every 20 ms
 const SILENCE_MS = () => Number(process.env.VOICE_SILENCE_MS || 900);      // pause that ends a sentence
@@ -187,6 +187,14 @@ class Session {
     const owner = dc.isOwner(userId);
     const who = await dc.memberName(this.guild, userId);
     this.note(owner ? `${who} (Chris)` : who, text, at); // she listens to everything, and answers only when called
+    // "Luna, turn off the radio" / "Luna, stop the music": stopped at once, no need to think about it
+    if (named(text) && this.music.current && text.split(/\s+/).length <= 8 &&
+        /\b(stop|turn (it )?off|switch (it )?off|shut (it )?off|kill)\b/i.test(text) && /\b(radio|music|song|station|playing)\b/i.test(text)) {
+      if (this.speaking || this.abort) this.interrupt();
+      this.stopMusic();
+      console.log('[voice-call] music stopped by voice');
+      return;
+    }
     if (named(text) && STOP.test(text) && text.split(/\s+/).length <= 6) {
       // "Luna, stop": stops her talking; when she isn't talking (or it's about the music), it stops the music
       const busy = this.speaking || this.abort;
@@ -341,10 +349,28 @@ function toMono(stereo) {
 const currentCall = () => [...sessions.values()].at(-1) || null;
 export const inCall = () => sessions.size > 0;
 
+let lastStations = []; // the last station search, so "play number 2" works
+
+/** A numbered list of radio stations for a name, style, language or country (nothing plays yet). */
+export async function findRadioStations(query) {
+  lastStations = await searchStations(query, 8);
+  if (!lastStations.length) return `No radio stations matched "${query}". Try a style (jazz, rock, 80s), a language or a country.`;
+  return `Radio stations for "${query}" (most listened first):\n${lastStations.map((st, i) => `${i + 1}. ${st.title}${st.country ? ` (${st.country}${st.tags ? `; ${st.tags}` : ''})` : ''}`).join('\n')}\nTo play one, use play_music with station_number.`;
+}
+
 /** Plays (or queues) a song from YouTube or a radio station in the call. Returns what to tell people. */
-export async function playMusic({ what, source = 'auto', add = false }) {
+export async function playMusic({ what = '', source = 'auto', add = false, pick = 0 }) {
   const s = currentCall();
   if (!s) return "I'm not in a voice call right now, so there's nowhere to play music. Chris can ask me to join one first.";
+  if (pick) { // a station from the last station search
+    const st = lastStations[pick - 1];
+    if (!st) return lastStations.length ? `There is no number ${pick}; the last station list had ${lastStations.length}.` : 'Search for stations first (find_radio_stations).';
+    const track = { kind: 'radio', ...st, others: lastStations.filter((x) => x !== st), asked: st.title };
+    if (add && s.music.current) { s.music.queue.push(track); return `Added ${describe(track)} to the queue (number ${s.music.queue.length}).`; }
+    s.music.queue = [];
+    await s.playTrack(track);
+    return `Now playing ${describe(track)}.`;
+  }
   const radio = source === 'radio' || (source === 'auto' && /\b(radio|station|fm)\b/i.test(what));
   if (radio || (add && s.music.current)) {
     const track = radio ? await findStation(what) : await findSong(what);
@@ -365,13 +391,20 @@ export async function playMusic({ what, source = 'auto', add = false }) {
 }
 
 /** stop | skip | pause | resume | volume | now_playing */
-export function musicControl(action, volume) {
+export function musicControl(action, volume) { // returns text, or a promise of text (other_station)
   const s = currentCall();
   if (!s) return "I'm not in a voice call right now.";
   const m = s.music;
   if (!m.current && action !== 'now_playing') return 'Nothing is playing.';
   switch (action) {
-    case 'stop': s.stopMusic(); return 'Stopped the music.';
+    case 'stop': { const was = m.current.kind === 'radio' ? 'the radio' : 'the music'; s.stopMusic(); return `Stopped ${was}.`; }
+    case 'other_station': {
+      if (m.current.kind !== 'radio') return 'A song is playing, not the radio. To play a station, use play_music.';
+      const next = m.current.others?.[0];
+      if (!next) return `There are no more stations from that search ("${m.current.asked || m.current.title}"). Ask for a different station or style.`;
+      const track = { kind: 'radio', ...next, others: m.current.others.slice(1), asked: m.current.asked };
+      return s.playTrack(track).then(() => `Switched to ${describe(track)}.`);
+    }
     case 'skip': {
       const next = m.queue[0];
       s.nextTrack().catch((e) => console.warn('[music]', e.message));

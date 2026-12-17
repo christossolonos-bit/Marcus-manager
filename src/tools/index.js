@@ -8,7 +8,7 @@ import * as br from './browser.js';
 import * as rt from '../routines.js';
 import { emailEnabled, findEmails, readEmail, emailWhen, saveDraft } from './email.js';
 import { dmOwner, discordStatus } from '../discord.js';
-import { playMusic, musicControl } from '../discordVoice.js';
+import { playMusic, musicControl, findRadioStations } from '../discordVoice.js';
 
 let seeFn = null;
 /** The vision function (image, question) => description, for browser_look_at_screen. */
@@ -173,9 +173,13 @@ export const MUSIC_TOOLS = [
     what: { type: 'string', description: 'Song and artist ("Bohemian Rhapsody Queen"), a YouTube link, or a station or style for radio ("BBC Radio 1", "jazz radio", "Greek radio")' },
     source: { type: 'string', enum: ['auto', 'youtube', 'radio'], description: 'radio for a live station, youtube for a song; auto decides from the words' },
     add_to_queue: { type: 'boolean', description: 'true to play it after the current one ("add … to the queue", "play … next") instead of now' },
+    station_number: { type: 'number', description: 'To play a station from the list find_radio_stations gave ("play number 3"); then "what" can be the station name' },
   }, ['what']),
-  fn('music_control', 'Control the music in the call: stop, skip to the next in the queue, pause, resume, set the volume, or say what is playing and what is queued.', {
-    action: { type: 'string', enum: ['stop', 'skip', 'pause', 'resume', 'volume', 'now_playing'] },
+  fn('find_radio_stations', 'Search for radio stations without playing anything yet, when someone asks which stations there are or for a particular station ("find Greek radio stations", "is there a Kiss FM?", "what jazz stations are there?"). Gives a numbered list; read out the names briefly and let them choose.', {
+    query: { type: 'string', description: 'A station name, style, language or country' },
+  }, ['query']),
+  fn('music_control', 'Control the music in the call: stop (also "turn off the radio"), skip to the next song in the queue, other_station (a different station from the same search: "change the station", "another one"), pause, resume, set the volume, or say what is playing and what is queued. To change to a particular station, use play_music instead.', {
+    action: { type: 'string', enum: ['stop', 'skip', 'other_station', 'pause', 'resume', 'volume', 'now_playing'] },
     volume: { type: 'number', description: 'For volume: 1-100 (40 is normal)' },
   }, ['action']),
 ];
@@ -446,12 +450,13 @@ export async function runWorkTool(agent, name, args, ctx) {
     }
     case 'browser_wait_for': return waitForPage(agent, args, ctx, log);
     case 'play_music': {
-      const said = await playMusic({ what: String(args.what || ''), source: args.source || 'auto', add: !!args.add_to_queue });
+      const said = await playMusic({ what: String(args.what || ''), source: args.source || 'auto', add: !!args.add_to_queue, pick: Number(args.station_number) || 0 });
       log(`Music: ${said}`, 'music');
       return { result: said, note: `🎵 ${said.slice(0, 80)}` };
     }
+    case 'find_radio_stations': return { result: await findRadioStations(String(args.query || '')), note: `📻 Searched stations: ${String(args.query || '').slice(0, 40)}` };
     case 'music_control': {
-      const said = musicControl(String(args.action || 'now_playing'), args.volume);
+      const said = await musicControl(String(args.action || 'now_playing'), args.volume);
       return { result: said, note: args.action === 'now_playing' ? null : `🎵 ${said.slice(0, 80)}` };
     }
     case 'set_browser_speed': {
