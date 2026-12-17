@@ -12,6 +12,7 @@ import OpusScript from 'opusscript';
 import * as dc from './discord.js';
 import { hear, loudness } from './hearing.js';
 import { voicePieces } from './voice.js';
+import { findSong, findStation, openTrack, describe } from './music.js';
 
 const FRAME_MS = 20;               // Discord sends one Opus packet every 20 ms
 const SILENCE_MS = () => Number(process.env.VOICE_SILENCE_MS || 900);      // pause that ends a sentence
@@ -116,8 +117,18 @@ class Session {
     this.hearTimes = [];              // when speech-to-text was used (for the per-minute cap)
     this.player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
     this.player.on('error', (e) => console.warn('[voice-call] playback:', e.message));
-    this.player.on(AudioPlayerStatus.Idle, () => { if (this.wasPlaying) { this.lastSpoke = Date.now(); this.wasPlaying = false; } });
+    this.player.on(AudioPlayerStatus.Idle, () => {
+      if (this.wasPlaying) { this.lastSpoke = Date.now(); this.wasPlaying = false; }
+      if (!this.inSpeech) this.backToMusic(); // a short update ended: the music carries on
+    });
     connection.subscribe(this.player);
+    // Music has its own player. The call hears one player at a time: while she speaks, the music player is
+    // unsubscribed, which pauses it where it is; afterwards it is subscribed again and carries on.
+    this.inSpeech = false;
+    this.music = { queue: [], current: null, handle: null, resource: null, volume: 40, paused: false };
+    this.musicPlayer = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
+    this.musicPlayer.on('error', (e) => console.warn('[music] playback:', e.message));
+    this.musicPlayer.on(AudioPlayerStatus.Idle, () => { if (this.music.current && !this.music.switching) this.nextTrack().catch((e) => console.warn('[music]', e.message)); });
     connection.receiver.speaking.on('start', (userId) => this.listen(userId));
     connection.on(VoiceConnectionStatus.Disconnected, async () => {
       try {
@@ -176,7 +187,13 @@ class Session {
     const owner = dc.isOwner(userId);
     const who = await dc.memberName(this.guild, userId);
     this.note(owner ? `${who} (Chris)` : who, text, at); // she listens to everything, and answers only when called
-    if (named(text) && STOP.test(text) && text.split(/\s+/).length <= 6) { this.interrupt(); return; }
+    if (named(text) && STOP.test(text) && text.split(/\s+/).length <= 6) {
+      // "Luna, stop": stops her talking; when she isn't talking (or it's about the music), it stops the music
+      const busy = this.speaking || this.abort;
+      if (busy) this.interrupt();
+      if (this.music.current && (!busy || /\b(music|song|radio|playing)\b/i.test(text))) this.stopMusic();
+      return;
+    }
     if (!startsWithName(text)) return; // only sentences that start with her name are for her
     // Chris while she works on a task ("Luna, the other one"): a correction; she keeps working.
     if (owner && isWorking() && steerFn(text)) {
@@ -209,6 +226,11 @@ class Session {
     // The first sentence is voiced on its own so she starts talking sooner; the next piece is fetched
     // while she says it (2 Fish requests for a longer reply, 1 for a short one).
     const pieces = voicePieces(reply);
+    this.inSpeech = true;
+    try { await this.speakPieces(pieces, abort); } finally { this.inSpeech = false; this.backToMusic(); }
+  }
+
+  async speakPieces(pieces, abort) {
     const fetchPiece = (t) => voiceFor(t, abort.signal).catch((e) => { if (!abort.signal.aborted) console.warn('[voice-call] voice:', e.message); return null; });
     let nextStream = fetchPiece(pieces[0]);
     for (let i = 0; i < pieces.length; i++) {
@@ -217,6 +239,7 @@ class Session {
       if (!stream) { if (this.textChannel) dc.say(this.textChannel, pieces.slice(i).join('')); return; } // no voice: write it instead
       nextStream = i + 1 < pieces.length ? fetchPiece(pieces[i + 1]) : null;
       this.wasPlaying = true;
+      this.toSpeech();
       this.player.play(createAudioResource(stream, { inputType: StreamType.OggOpus }));
       // wait until this piece finished (or she was stopped)
       await new Promise((r) => { const done = () => { this.player.off(AudioPlayerStatus.Idle, done); r(); }; this.player.on(AudioPlayerStatus.Idle, done); });
@@ -226,12 +249,43 @@ class Session {
   /** A short spoken update while she works ("Opening the page."): cached clips, at most one every 6 s, never over speech. */
   async progress(tool, said, signal) {
     const now = Date.now();
-    if (said.count >= 6 || said.last === tool || now - said.at < 6000 || this.speaking) return;
+    if (said.count >= 6 || said.last === tool || now - said.at < 6000 || this.speaking || this.musicOn()) return; // not over music
     said.last = tool; said.at = now; said.count++;
     const buf = await clipFor(tool);
     if (!buf || signal.aborted || this.speaking || !sessions.has(this.guild)) return;
     const { Readable } = await import('node:stream');
+    this.toSpeech();
     this.player.play(createAudioResource(Readable.from([buf], { objectMode: false }), { inputType: StreamType.OggOpus }));
+  }
+
+  // ---- music ----
+  musicOn() { return !!this.music.current && !this.music.paused; }
+  toSpeech() { if (this.connection.state.subscription?.player !== this.player) this.connection.subscribe(this.player); }
+  backToMusic() {
+    if (this.musicOn() && !this.inSpeech && !this.speaking && this.connection.state.subscription?.player !== this.musicPlayer) this.connection.subscribe(this.musicPlayer);
+  }
+  async playTrack(track) {
+    this.music.switching = true;
+    try {
+      this.music.handle?.stop();
+      const opened = await openTrack(track);
+      const resource = createAudioResource(opened.stream, { inputType: StreamType.Raw, inlineVolume: true });
+      resource.volume.setVolume(this.music.volume / 100);
+      Object.assign(this.music, { current: track, handle: opened, resource, paused: false });
+      this.musicPlayer.play(resource);
+      this.backToMusic();
+    } finally { this.music.switching = false; }
+  }
+  async nextTrack() {
+    const next = this.music.queue.shift();
+    if (next) return this.playTrack(next);
+    this.stopMusic();
+  }
+  stopMusic() {
+    this.music.handle?.stop();
+    Object.assign(this.music, { queue: [], current: null, handle: null, resource: null, paused: false });
+    this.music.switching = true; this.musicPlayer.stop(true); this.music.switching = false;
+    this.toSpeech();
   }
 
   /** The first second of someone talking while she speaks: stop her only if it starts with her name. */
@@ -265,7 +319,9 @@ class Session {
     if (sessions.get(this.guild) === this) sessions.delete(this.guild);
     clearTimeout(this.emptyTimer);
     this.interrupt();
+    this.stopMusic();
     this.player.removeAllListeners();
+    this.musicPlayer.removeAllListeners();
     if (this.connection.state.status !== VoiceConnectionStatus.Destroyed) this.connection.destroy();
     console.log(`[voice-call] left the voice channel in server ${this.guild}`);
   }
@@ -278,4 +334,59 @@ function toMono(stereo) {
   const out = Buffer.alloc(stereo.length / 2);
   for (let i = 0, o = 0; i < stereo.length; i += 4, o += 2) out.writeInt16LE((stereo.readInt16LE(i) + stereo.readInt16LE(i + 2)) >> 1, o);
   return out;
+}
+
+// ---------- music commands (from the agents' play_music / music_control tools) ----------
+/** The call the music is for (the agents are in one call at a time). */
+const currentCall = () => [...sessions.values()].at(-1) || null;
+export const inCall = () => sessions.size > 0;
+
+/** Plays (or queues) a song from YouTube or a radio station in the call. Returns what to tell people. */
+export async function playMusic({ what, source = 'auto', add = false }) {
+  const s = currentCall();
+  if (!s) return "I'm not in a voice call right now, so there's nowhere to play music. Chris can ask me to join one first.";
+  const radio = source === 'radio' || (source === 'auto' && /\b(radio|station|fm)\b/i.test(what));
+  if (radio || (add && s.music.current)) {
+    const track = radio ? await findStation(what) : await findSong(what);
+    if (add && s.music.current) {
+      s.music.queue.push(track);
+      return `Added ${describe(track)} to the queue (number ${s.music.queue.length}).`;
+    }
+    s.music.queue = [];
+    await s.playTrack(track);
+    return `Now playing ${describe(track)}.`;
+  }
+  // a song: the sound starts loading while its title is looked up (saves a few seconds)
+  if (!add) s.music.queue = [];
+  const track = { kind: 'youtube', query: what, title: what };
+  const [, info] = await Promise.all([s.playTrack(track), findSong(what)]);
+  Object.assign(track, info);
+  return `Now playing ${describe(track)}.`;
+}
+
+/** stop | skip | pause | resume | volume | now_playing */
+export function musicControl(action, volume) {
+  const s = currentCall();
+  if (!s) return "I'm not in a voice call right now.";
+  const m = s.music;
+  if (!m.current && action !== 'now_playing') return 'Nothing is playing.';
+  switch (action) {
+    case 'stop': s.stopMusic(); return 'Stopped the music.';
+    case 'skip': {
+      const next = m.queue[0];
+      s.nextTrack().catch((e) => console.warn('[music]', e.message));
+      return next ? `Skipped. Next: ${describe(next)}.` : 'Skipped; the queue is empty, so the music stopped.';
+    }
+    case 'pause': m.paused = true; s.musicPlayer.pause(); s.toSpeech(); return 'Paused the music.';
+    case 'resume': m.paused = false; s.musicPlayer.unpause(); s.backToMusic(); return 'The music is playing again.';
+    case 'volume': {
+      const v = Math.max(1, Math.min(100, Math.round(Number(volume)) || m.volume));
+      m.volume = v; m.resource?.volume?.setVolume(v / 100);
+      return `Music volume is now ${v}%.`;
+    }
+    default:
+      return m.current
+        ? `Playing ${describe(m.current)}${m.paused ? ' (paused)' : ''}, volume ${m.volume}%.${m.queue.length ? ` Up next: ${m.queue.slice(0, 5).map(describe).join('; ')}${m.queue.length > 5 ? ` and ${m.queue.length - 5} more` : ''}.` : ' Nothing queued after it.'}`
+        : 'Nothing is playing right now.';
+  }
 }

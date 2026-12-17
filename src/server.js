@@ -19,6 +19,7 @@ import { initBrowser, browserAvailable, showWindow, withBrowser, liveFrame, hold
 import { setSeer } from './tools/index.js';
 import { initDiscord, discordEnabled, discordStatus, dmOwner } from './discord.js';
 import { initDiscordVoice, voiceStatus } from './discordVoice.js';
+import { initMusic } from './music.js';
 import { fishOpusStream, progressClip, PROGRESS, initVoiceCache } from './voice.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -44,6 +45,7 @@ initUsage(DATA, cfg.timezone);
 store.initAgents(DATA, cfg.name);
 initBrain(cfg, ROOT);
 initBrowser(DATA);
+initMusic(DATA);
 initVoiceCache(path.join(DATA, 'voice-cache'));
 setSeer((image, question, signal) => see(image, question, { signal }));
 initFiles(process.env.WORKSPACE_DIR ? path.resolve(process.env.WORKSPACE_DIR) : path.join(ROOT, 'workspace'));

@@ -551,3 +551,40 @@ export async function pageText({ reload = false } = {}) {
   if (reload) { await send('Page.reload', { ignoreCache: true }); await settle(15000); }
   return evaluate(() => ({ text: String(document.body?.innerText || '').replace(/\s+/g, ' ').trim(), url: location.href, title: document.title }));
 }
+
+// ---------- sign-in for yt-dlp ----------
+/**
+ * Writes the browser's cookies for the given sites (e.g. youtube.com, google.com) to a cookies.txt file, so
+ * yt-dlp is signed in with the same account as the agents' browser. Only while the browser is open; otherwise
+ * the last file stays. The file is in data/ (never uploaded) and holds only these sites' cookies.
+ */
+export async function exportCookies(domains, file) {
+  if (!await isRunning()) return false;
+  const { webSocketDebuggerUrl } = await debugJson('/json/version');
+  const cookies = await new Promise((resolve, reject) => {
+    const ws = new WebSocket(webSocketDebuggerUrl);
+    const timer = setTimeout(() => { try { ws.close(); } catch {} reject(new Error('The browser did not answer.')); }, 5000);
+    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Storage.getCookies' }));
+    ws.onmessage = (m) => { const msg = JSON.parse(m.data); if (msg.id !== 1) return; clearTimeout(timer); try { ws.close(); } catch {} msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result.cookies || []); };
+    ws.onerror = () => { clearTimeout(timer); reject(new Error('Could not reach the browser.')); };
+  });
+  const mine = cookies.filter((c) => domains.some((d) => c.domain.replace(/^\./, '') === d || c.domain.endsWith(`.${d}`)));
+  if (!mine.some((c) => /youtube\.com$/.test(c.domain))) return false;
+  const lines = mine.map((c) => [c.domain, c.domain.startsWith('.') ? 'TRUE' : 'FALSE', c.path, c.secure ? 'TRUE' : 'FALSE', c.session || !c.expires || c.expires < 0 ? 0 : Math.floor(c.expires), c.name, c.value].join('\t'));
+  fs.writeFileSync(file, `# Netscape HTTP Cookie File\n${lines.join('\n')}\n`);
+  return true;
+}
+
+/** Whether a YouTube account is signed in to the agents' browser (needs the browser open). */
+export async function youtubeSignedIn() {
+  if (!await isRunning()) return null;
+  const { webSocketDebuggerUrl } = await debugJson('/json/version');
+  return new Promise((resolve) => {
+    const ws = new WebSocket(webSocketDebuggerUrl);
+    const done = (v) => { try { ws.close(); } catch {} resolve(v); };
+    setTimeout(() => done(null), 5000);
+    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Storage.getCookies' }));
+    ws.onmessage = (m) => { const msg = JSON.parse(m.data); if (msg.id === 1) done((msg.result?.cookies || []).some((c) => /youtube\.com$/.test(c.domain) && /^(__Secure-3PSID|SID|LOGIN_INFO)$/.test(c.name))); };
+    ws.onerror = () => done(null);
+  });
+}

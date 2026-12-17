@@ -8,6 +8,7 @@ import * as br from './browser.js';
 import * as rt from '../routines.js';
 import { emailEnabled, findEmails, readEmail, emailWhen, saveDraft } from './email.js';
 import { dmOwner, discordStatus } from '../discord.js';
+import { playMusic, musicControl } from '../discordVoice.js';
 
 let seeFn = null;
 /** The vision function (image, question) => description, for browser_look_at_screen. */
@@ -166,13 +167,26 @@ export const EMAIL_TOOLS = [
 ];
 export { emailEnabled };
 // Discord: an agent can DM Chris (only him) through the bot.
+// Music in the Discord voice call (only offered while the agents are in a call).
+export const MUSIC_TOOLS = [
+  fn('play_music', 'Play music in the Discord voice call you are in: a song (from YouTube) or a live radio station. Use when someone in the call (or Chris) asks you to play something.', {
+    what: { type: 'string', description: 'Song and artist ("Bohemian Rhapsody Queen"), a YouTube link, or a station or style for radio ("BBC Radio 1", "jazz radio", "Greek radio")' },
+    source: { type: 'string', enum: ['auto', 'youtube', 'radio'], description: 'radio for a live station, youtube for a song; auto decides from the words' },
+    add_to_queue: { type: 'boolean', description: 'true to play it after the current one ("add … to the queue", "play … next") instead of now' },
+  }, ['what']),
+  fn('music_control', 'Control the music in the call: stop, skip to the next in the queue, pause, resume, set the volume, or say what is playing and what is queued.', {
+    action: { type: 'string', enum: ['stop', 'skip', 'pause', 'resume', 'volume', 'now_playing'] },
+    volume: { type: 'number', description: 'For volume: 1-100 (40 is normal)' },
+  }, ['action']),
+];
+
 export const DISCORD_TOOLS = [
   fn('discord_dm', 'Send Chris a direct message on Discord right now, through his bot (only to him). Use it when he asks you to send something to his Discord, or a routine says to. For something every day, set up a routine with send_to_discord instead.', {
     message: { type: 'string', description: 'The message, written to him (it can use Discord markdown)' },
   }, ['message']),
 ];
 export const discordReady = () => discordStatus().connected;
-export const WORK_TOOL_NAMES = new Set([...WORK_TOOLS, ...EMAIL_TOOLS, ...DISCORD_TOOLS].map((t) => t.function.name));
+export const WORK_TOOL_NAMES = new Set([...WORK_TOOLS, ...EMAIL_TOOLS, ...DISCORD_TOOLS, ...MUSIC_TOOLS].map((t) => t.function.name));
 
 // ---------- approval policy ----------
 const CATEGORY_WORDS = {
@@ -431,6 +445,15 @@ export async function runWorkTool(agent, name, args, ctx) {
       return { result: pageResult(p, why === 'message' ? 'Chris sent you a message (shown next) while he had the browser. The page now:\n\n' : 'Chris has given the browser back. The page now:\n\n'), note: '▶ Chris gave the browser back' };
     }
     case 'browser_wait_for': return waitForPage(agent, args, ctx, log);
+    case 'play_music': {
+      const said = await playMusic({ what: String(args.what || ''), source: args.source || 'auto', add: !!args.add_to_queue });
+      log(`Music: ${said}`, 'music');
+      return { result: said, note: `🎵 ${said.slice(0, 80)}` };
+    }
+    case 'music_control': {
+      const said = musicControl(String(args.action || 'now_playing'), args.volume);
+      return { result: said, note: args.action === 'now_playing' ? null : `🎵 ${said.slice(0, 80)}` };
+    }
     case 'set_browser_speed': {
       const v = br.setSpeed(args.speed);
       log(`Browser speed set to ${v}`, 'browser');
