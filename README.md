@@ -73,6 +73,13 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - **App routines:** "save that as go live" keeps the last steps (from the last 15 minutes), and "do go live" runs them again. They're saved in `data/app-routines/`.
 - **Credit:** adapted from [OpenSteward](https://github.com/seed0001/jarvis-fast) (MIT License, © 2026 seed0001 and the OpenSteward contributors): `src/tools/app-buttons.ps1` and `src/tools/apps.js`.
 
+## Watching the PC
+- **Ask:** "Marcus, why is my PC slow / hot / loud?", "how much space is left?", "is my antivirus on?", "did anything crash today?".
+- **Readings (`pc_status`):** the graphics card (temperature, load, video memory, fan, power, from the NVIDIA driver), processor load, memory, free space on each drive, disk health, the busiest programs, network, antivirus and firewall, and Windows errors from the last 24 hours. What stands out comes first.
+- **History:** the graphics card, processor and memory are noted every 5 minutes for the last 24 hours (`data/pc-history.json`; `PC_WATCH_MIN` in `.env` changes it, `0` turns it off), so he can say when it was hottest or busiest.
+- **Only reads:** nothing is changed, and it needs no administrator rights. Because of that, the processor's temperature isn't known: Windows only gives it to administrators.
+- **Credit:** the idea comes from [OpenSteward](https://github.com/seed0001/jarvis-fast)'s system monitor.
+
 ## YouTube account
 - **Sign-in:** you sign in to YouTube yourself in the agents' browser (🌐 Browser). The agents never type a password.
 - **Knowing who they are:** Marcus and the helpers always know whether the browser is signed in to YouTube. It's checked every 5 minutes while the browser is open, and `youtube_account` reads the account name and @handle in a background tab that closes again.

@@ -6,6 +6,7 @@ import * as files from './files.js';
 import * as rem from '../reminders.js';
 import * as br from './browser.js';
 import * as apps from './apps.js';
+import { pcStatus } from './pc.js';
 import * as rt from '../routines.js';
 import { emailEnabled, findEmails, readEmail, emailWhen, saveDraft } from './email.js';
 import { dmOwner, discordStatus } from '../discord.js';
@@ -94,6 +95,9 @@ export const WORK_TOOLS = [
     name: { type: 'string', description: 'save/run/delete: the app routine\'s name' },
     steps: { type: 'number', description: 'save: only the last N steps' },
   }, ['action']),
+  fn('pc_status', 'Check how Chris\'s PC is doing: graphics card (temperature, load, video memory, fan, power), processor load, memory, drives (free space) and disk health, the busiest programs, network, antivirus and firewall, and Windows errors in the last 24 hours, plus the highs of the last 24 hours. Use it for "why is my PC slow / hot / loud?", "how much space is left?", "is my antivirus on?", "did anything crash?". Only reads. Explain what the numbers mean in plain words, and suggest what he could do; never change anything yourself.', {
+    part: { type: 'string', enum: ['all', 'gpu', 'cpu', 'memory', 'disks', 'processes', 'network', 'security', 'problems'], description: 'Only one part (faster), or all' },
+  }),
   fn('youtube_account', 'Check whether your browser is signed in to YouTube, and as which account and channel (name and @handle). Use it before anything on YouTube that needs an account (commenting, liking, subscribing, his own videos and channel), and when Chris asks if you are signed in. If not signed in, ask Chris to sign in himself with the 🌐 Browser button (he types the password, never you).', {}),
   fn('browser_open', 'Open a website in your own browser window (a real Edge window on Chris\'s screen that he can watch). Use it when a job needs clicking, searching inside a site, filling in a form or a signed-in account. For simply reading a page, read_webpage is quicker. Returns the page text and numbered items you can click or type into.', {
     url: { type: 'string', description: 'The web address, e.g. "bbc.co.uk/weather"' },
@@ -436,6 +440,10 @@ export async function runWorkTool(agent, name, args, ctx) {
       return { result: `"${r.title}" will run as soon as this reply is finished; its result appears in ${store.getAgent(r.agentId)?.name || 'its agent'}'s chat. Tell Chris that briefly.`, note: `🔁 Running now: ${r.title}` };
     }
     case 'app': return runAppTool(agent, args, ctx, log);
+    case 'pc_status': {
+      const { text, notes } = await pcStatus(String(args.part || 'all'));
+      return { result: text, note: `🖥️ Checked the PC${notes.length ? `: ${notes[0]}` : ''}` };
+    }
     case 'youtube_account': {
       if (!br.browserAvailable()) return { result: 'No browser (Microsoft Edge) was found on this computer.' };
       const y = await br.withBrowser(() => br.youtubeAccount());
