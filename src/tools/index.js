@@ -10,7 +10,7 @@ import { pcStatus } from './pc.js';
 import { noteApproval } from '../actions.js';
 import * as rt from '../routines.js';
 import { emailEnabled, findEmails, readEmail, emailWhen, saveDraft } from './email.js';
-import { dmOwner, discordStatus } from '../discord.js';
+import { dmOwner, discordStatus, listGuests, findGuest, setGuest } from '../discord.js';
 import { playMusic, musicControl, findRadioStations } from '../discordVoice.js';
 
 let seeFn = null;
@@ -207,6 +207,10 @@ export const DISCORD_TOOLS = [
   fn('discord_dm', 'Send Chris a direct message on Discord right now, through his bot (only to him). Use it when he asks you to send something to his Discord, or a routine says to. For something every day, set up a routine with send_to_discord instead.', {
     message: { type: 'string', description: 'The message, written to him (it can use Discord markdown)' },
   }, ['message']),
+  fn('discord_guests', 'The people other than Chris who may talk to the Discord bot. Someone new is held until Chris approves them (he gets Approve / Deny buttons in a DM). Use it when Chris asks who is approved or waiting, or tells you to approve, deny or remove someone. Only when Chris himself asks.', {
+    action: { type: 'string', enum: ['list', 'approve', 'deny', 'remove'], description: 'remove: forget them, so they are asked about again next time' },
+    who: { type: 'string', description: 'Their Discord name (as on the list) or id, for approve / deny / remove' },
+  }, ['action']),
 ];
 export const discordReady = () => discordStatus().connected;
 export const WORK_TOOL_NAMES = new Set([...WORK_TOOLS, ...EMAIL_TOOLS, ...DISCORD_TOOLS, ...MUSIC_TOOLS].map((t) => t.function.name));
@@ -289,6 +293,22 @@ export async function runWorkTool(agent, name, args, ctx) {
           `From: ${m.from}\nTo: ${m.to}${m.cc ? `\nCc: ${m.cc}` : ''}\nDate: ${emailWhen(m.date)}\nSubject: ${m.subject}${m.attachments.length ? `\nAttachments: ${m.attachments.join(', ')}` : ''}\n<<<\n${m.body || '(no text)'}\n>>>`,
         note: `📧 Read: ${m.subject.slice(0, 80)}`,
       };
+    }
+    case 'discord_guests': {
+      const act = String(args.action || 'list');
+      const when = (iso) => iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '';
+      if (act === 'list') {
+        const all = listGuests();
+        if (!all.length) return { result: `Nobody other than Chris has talked to the bot yet.${process.env.DISCORD_GUESTS === 'open' ? ' (DISCORD_GUESTS=open: everyone is answered without asking.)' : ''}` };
+        const label = { approved: '✅ approved', denied: '🚫 denied', pending: '⏳ waiting for Chris' };
+        return { result: `Discord guests:\n${all.map((g) => `- ${g.name} (${label[g.status] || g.status}; first seen ${when(g.at)} ${g.where || ''})`).join('\n')}` };
+      }
+      if (ctx.away || !ctx.direct) return { result: 'Only Chris can change the guest list, when he asks you himself.' };
+      const g = findGuest(args.who);
+      if (!g) return { result: `Nobody called "${args.who}" is on the guest list. Use action list to see the names.` };
+      await setGuest(g.id, act === 'approve' ? 'approved' : act === 'deny' ? 'denied' : 'remove');
+      log(`Discord guest ${g.name}: ${act}`);
+      return { result: act === 'remove' ? `${g.name} is off the list; they'll be asked about again if they talk to the bot.` : `${g.name} is ${act === 'approve' ? 'approved' : 'denied'}.${act === 'approve' ? ' If they were waiting, their message is being answered now.' : ''}`, note: `👋 ${g.name}: ${act}` };
     }
     case 'discord_dm': {
       const text = String(args.message || '').trim();

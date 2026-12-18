@@ -21,7 +21,7 @@ import { initApps } from './tools/apps.js';
 import { initPc } from './tools/pc.js';
 import { initActions } from './actions.js';
 import { initMemory, warmUp } from './memory.js';
-import { initDiscord, discordEnabled, discordStatus, dmOwner } from './discord.js';
+import { initDiscord, discordEnabled, discordStatus, dmOwner, initGuests } from './discord.js';
 import { initDiscordVoice, voiceStatus } from './discordVoice.js';
 import { initMusic } from './music.js';
 import { fishOpusStream, progressClip, PROGRESS, initVoiceCache } from './voice.js';
@@ -53,6 +53,7 @@ initMusic(DATA);
 initApps(DATA);
 initPc(DATA);
 initActions(DATA);
+initGuests(DATA);
 initMemory(DATA, cfg.timezone);
 // meaning vectors for the agents' past talk, made in the background so the first search is quick
 setTimeout(async () => { for (const a of store.listAgents()) await warmUp(store.getAgent(a.id)); }, 20000);

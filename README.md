@@ -177,6 +177,14 @@ These work like real Lyra. While you're in a voice channel, write **@Luna Stream
 - **Who gets what:** Chris gets the full agent. Everyone else gets the public version, with the same cooldown and daily cap as text.
 - **Packages:** voice needs `@discordjs/voice`, `@snazzah/davey` (Discord's required voice encryption), `opusscript` and `prism-media`. Run `npm install` once after copying the project. These are the project's only packages; everything else needs none.
 
+
+### New people need your OK
+- **Someone new:** when someone other than you talks to the bot for the first time (in a channel or in a voice call), they're held. They get "I need to check with Chris before we chat", and you get a DM from the bot with what they said and **Approve** / **Deny** buttons.
+- **Approve:** the bot answers their waiting message straight away, and talks with them from then on.
+- **Deny:** they get one polite "Sorry, I can't chat with you here", and are ignored after that. Only your presses count.
+- **From the page:** ask Marcus "who's on the Discord guest list?", "approve Nikos" or "remove Nikos" (removed people are asked about again). The list is kept in `data/discord-guests.json`.
+- **Turning it off:** `DISCORD_GUESTS=open` in `.env` answers everyone without asking, as before. If you don't answer, you're asked again a day later when they talk again.
+- **Credit:** the idea comes from [OpenSteward](https://github.com/seed0001/jarvis-fast).
 ## Email (Gmail: reading and drafts)
 The main assistant, and any agent whose name or job mentions email (such as Jarvis), can read Chris's Gmail directly over IMAP. There's no browser involved.
 - **Tools:**

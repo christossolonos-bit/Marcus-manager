@@ -37,6 +37,16 @@ export function initDiscordVoice({ name, reply, speak, working, steer, clip }) {
   if (steer) steerFn = steer;
   if (clip) clipFor = clip;
   dc.setCommandHook(command);
+  // Chris approved someone who spoke to her in a call: answer what they said (if they're still in the call)
+  dc.onGuestApproved((userId) => {
+    for (const s of sessions.values()) {
+      const h = s.heldGuest;
+      if (h?.userId !== userId) continue;
+      s.heldGuest = null;
+      if (!dc.humansIn(s.guild, s.channelId).includes(userId)) continue;
+      s.queue = s.queue.then(() => s.answer({ text: h.text, owner: false, who: h.who, userId })).catch((e) => console.warn('[voice-call] reply:', e.message));
+    }
+  });
   dc.setVoiceStateHook(({ guild, user, before, after }) => {
     const s = sessions.get(guild);
     if (!s) return;
@@ -209,8 +219,13 @@ class Session {
       console.log('[voice-call] Chris corrected the task');
       return;
     }
+    if (!owner) {
+      // someone new in the call: Chris decides first (a DM with Approve / Deny); asked once, answered after a yes
+      const g = await dc.guestCheck(userId, who, `in the voice call${dc.placeName(this.guild) ? ` on ${dc.placeName(this.guild)}` : ''}`, text);
+      if (g !== 'ok') { if (g === 'waiting') this.heldGuest = { text, who, userId }; return; }
+      if (dc.publicTurn(userId) !== 'ok') return;
+    }
     if (this.speaking || this.abort) this.interrupt(); // "Luna, wait, …" while she talks: stop and answer the new one
-    if (!owner && dc.publicTurn(userId) !== 'ok') return;
     console.log(`[voice-call] ${owner ? 'Chris' : 'someone'} spoke to ${nameOf()} (${text.length} chars)`);
     this.queue = this.queue.then(() => this.answer({ text, owner, who, userId })).catch((e) => console.warn('[voice-call] reply:', e.message));
   }

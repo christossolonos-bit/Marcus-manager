@@ -2,6 +2,10 @@
 //  - In servers the bot answers only when it is @mentioned (or someone replies to it).
 //  - In DMs it only answers its owner (the Discord account that owns the bot app, plus DISCORD_OWNER_IDS).
 //  - Everyone else is treated as public: limited tools, no private memory, a per-person cooldown and a daily cap.
+//  - Guests: someone new who talks to the bot is held until Chris presses Approve in a DM from the bot (Approve / Deny
+//    buttons). DISCORD_GUESTS=open answers everyone, as before. The idea comes from OpenSteward (MIT License).
+import fs from 'node:fs';
+import path from 'node:path';
 const API = 'https://discord.com/api/v10';
 const INTENTS = 1 | 128 | 512 | 4096 | 32768; // guilds, voice states, guild messages, DMs, message content
 
@@ -104,6 +108,90 @@ async function api(method, path, body) {
   throw new Error('Discord kept rate-limiting');
 }
 
+// ---------- guests (people other than Chris) ----------
+let GUESTS_FILE = '';
+let guests = {}; // userId -> { name, status: 'approved'|'denied'|'pending', at, asked, where }
+const held = new Map(); // userId -> the message waiting for Chris's answer: { channel, messageId, text, pictures, guild, who }
+let voiceHeld = null; // (userId) => void, set by the voice code: a held call request to answer after approval
+export function initGuests(dataDir) {
+  GUESTS_FILE = path.join(dataDir, 'discord-guests.json');
+  try { guests = JSON.parse(fs.readFileSync(GUESTS_FILE, 'utf8')); } catch { guests = {}; }
+}
+const saveGuests = () => { if (GUESTS_FILE) fs.writeFileSync(GUESTS_FILE, JSON.stringify(guests, null, 1)); };
+const guestsOpen = () => String(process.env.DISCORD_GUESTS || 'ask').toLowerCase() === 'open';
+export const onGuestApproved = (fn) => { voiceHeld = fn; };
+
+/**
+ * May this person talk to the bot? 'ok', 'denied' or 'waiting' (Chris was asked, or is asked now, with buttons).
+ * where: a short description for Chris ("in #general on My Server", "in the voice call on My Server"); text: what they said.
+ */
+export async function guestCheck(userId, who, where, text) {
+  if (owners.has(userId) || guestsOpen()) return 'ok';
+  const g = guests[userId];
+  if (g?.status === 'approved') return 'ok';
+  if (g?.status === 'denied') return 'denied';
+  // ask Chris (once, and again after a day if he hasn't answered)
+  if (!g || Date.now() - Date.parse(g.asked || 0) > 86400000) {
+    guests[userId] = { name: who, status: 'pending', at: g?.at || new Date().toISOString(), asked: new Date().toISOString(), where };
+    saveGuests();
+    await askOwnerAbout(userId, who, where, text).catch((e) => console.warn('[discord] could not ask Chris about a guest:', e.message));
+  }
+  return 'waiting';
+}
+
+async function askOwnerAbout(userId, who, where, text) {
+  const id = [...owners][0];
+  if (!me || !id) return;
+  const ch = await api('POST', '/users/@me/channels', { recipient_id: id });
+  const said = String(text || '').replace(/\s+/g, ' ').slice(0, 300);
+  await api('POST', `/channels/${ch.id}/messages`, {
+    content: `👋 **${who}** wants to talk to me ${where}${said ? `:\n> ${said}` : '.'}\nShould I talk with them? (I'll remember your answer.)`,
+    allowed_mentions: { parse: [] },
+    components: [{ type: 1, components: [
+      { type: 2, style: 3, label: 'Approve', custom_id: `guest:approve:${userId}` },
+      { type: 2, style: 4, label: 'Deny', custom_id: `guest:deny:${userId}` },
+    ] }],
+  });
+}
+
+/** Chris's answer, from a button or from the assistant (the discord_guests tool). Answers a held message if approved. */
+export async function setGuest(userId, status, name) {
+  const g = guests[userId] || { name: name || 'Someone', at: new Date().toISOString() };
+  if (status === 'remove') { delete guests[userId]; saveGuests(); held.delete(userId); return true; }
+  guests[userId] = { ...g, status, decided: new Date().toISOString() };
+  saveGuests();
+  const h = held.get(userId);
+  held.delete(userId);
+  if (status === 'approved') {
+    if (h) handle(h.message, true).catch((e) => console.warn('[discord]', e.message)); // answer what they said
+    voiceHeld?.(userId);
+  } else if (h) {
+    await api('POST', `/channels/${h.message.channel_id}/messages`, { content: "Sorry, I can't chat with you here. 🌙", message_reference: { message_id: h.message.id, fail_if_not_exists: false }, allowed_mentions: { parse: [] } }).catch(() => {});
+  }
+  return true;
+}
+/** The guest list, for the assistant: [{ id, name, status, at, where }]. */
+export const listGuests = () => Object.entries(guests).map(([id, g]) => ({ id, ...g }));
+/** Finds a guest by name or id. */
+export const findGuest = (q) => {
+  const s = String(q || '').trim().toLowerCase();
+  return listGuests().find((g) => g.id === s) || listGuests().find((g) => String(g.name).toLowerCase() === s) || listGuests().find((g) => String(g.name).toLowerCase().includes(s)) || null;
+};
+
+/** A button press (Approve / Deny). Only Chris's presses count. */
+async function interaction(d) {
+  if (d.type !== 3) return; // components only
+  const user = d.user?.id || d.member?.user?.id;
+  const [kind, action, target] = String(d.data?.custom_id || '').split(':');
+  if (kind !== 'guest') return;
+  const reply = (body) => api('POST', `/interactions/${d.id}/${d.token}/callback`, body).catch((e) => console.warn('[discord] button answer:', e.message));
+  if (!owners.has(user)) return reply({ type: 4, data: { content: 'Only Chris can answer this.', flags: 64 } });
+  const name = guests[target]?.name || 'them';
+  await setGuest(target, action === 'approve' ? 'approved' : 'denied');
+  const head = String(d.message?.content || '').split('\n')[0];
+  return reply({ type: 7, data: { content: `${head}\n${action === 'approve' ? `✅ Approved: I'll talk with ${name}.` : `🚫 Denied: I won't talk with ${name}.`}`, components: [] } });
+}
+
 /** Splits a reply into pieces of at most 1,900 characters, at paragraph or sentence ends. */
 export function splitForDiscord(text, max = 1900) {
   const parts = [];
@@ -137,6 +225,7 @@ function connect(url) {
       if (t === 'READY') { me = d.user; sessionId = d.session_id; resumeUrl = d.resume_gateway_url; retry = 0; console.log(`[discord] connected as ${me.username}`); }
       if (t === 'RESUMED') retry = 0;
       if (t === 'MESSAGE_CREATE') handle(d).catch((err) => console.error('[discord]', err.message));
+      if (t === 'INTERACTION_CREATE') interaction(d).catch((err) => console.error('[discord]', err.message));
       if (t === 'GUILD_CREATE') { places.set(d.id, d.name); for (const c of d.channels || []) places.set(c.id, c.name); }
       if (t === 'CHANNEL_CREATE' || t === 'CHANNEL_UPDATE') places.set(d.id, d.name);
       if (t === 'GUILD_CREATE') for (const v of d.voice_states || []) trackVoice({ ...v, guild_id: d.id, member: d.members?.find((m) => m.user?.id === v.user_id) });
@@ -160,7 +249,7 @@ function connect(url) {
 }
 let gatewayUrl = 'wss://gateway.discord.gg';
 
-async function handle(m) {
+async function handle(m, approvedNow = false) {
   if (!me || m.author?.bot || m.author?.id === me.id) return;
   const dm = !m.guild_id;
   const mentioned = m.mentions?.some((u) => u.id === me.id) || m.referenced_message?.author?.id === me.id;
@@ -176,8 +265,21 @@ async function handle(m) {
     if (answer) return api('POST', `/channels/${m.channel_id}/messages`, { content: answer, message_reference: { message_id: m.id, fail_if_not_exists: false }, allowed_mentions: { parse: [] } });
   }
 
+  if (!owner && !approvedNow) {
+    // someone new: Chris decides first (Approve / Deny in his DMs); the message is answered once he approves
+    const who0 = m.member?.nick || m.author.global_name || m.author.username;
+    const where = `in #${places.get(m.channel_id) || 'a channel'}${places.get(m.guild_id) ? ` on ${places.get(m.guild_id)}` : ''}`;
+    const g = await guestCheck(m.author.id, who0, where, text);
+    if (g === 'denied') return;
+    if (g === 'waiting') {
+      const first = !held.has(m.author.id);
+      held.set(m.author.id, { message: m });
+      if (first) return api('POST', `/channels/${m.channel_id}/messages`, { content: `Hi ${who0}! I need to check with Chris before we chat. I'll answer as soon as he says yes. 🌙`, message_reference: { message_id: m.id, fail_if_not_exists: false }, allowed_mentions: { parse: [] } });
+      return;
+    }
+  }
   if (!owner) {
-    const ok = publicTurn(m.author.id);
+    const ok = approvedNow ? 'ok' : publicTurn(m.author.id);
     if (ok === 'cooldown') return; // quietly ignore spam
     if (ok === 'daily') {
       return api('POST', `/channels/${m.channel_id}/messages`, { content: "I've talked a lot today, so I'm resting now. Try me again tomorrow! 🌙", message_reference: { message_id: m.id, fail_if_not_exists: false }, allowed_mentions: { parse: [] } });
