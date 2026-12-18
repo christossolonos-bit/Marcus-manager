@@ -7,6 +7,7 @@ import { voiceList } from './voice.js';
 import { WORK_TOOLS, WORK_TOOL_NAMES, EMAIL_TOOLS, DISCORD_TOOLS, MUSIC_TOOLS, discordReady, emailEnabled, runWorkTool, isAskFirstRule } from './tools/index.js';
 import { workspaceOf } from './tools/files.js';
 import { takePlace } from './team.js';
+import * as actions from './actions.js';
 import { listRoutines, deleteRoutine, scheduleLabel } from './routines.js';
 import { getSpeed, youtubeState } from './tools/browser.js';
 import { discordStatus, ownerCalls } from './discord.js';
@@ -81,12 +82,12 @@ function systemPrompt(a, pub) {
     const rts = listRoutines();
     const routinesNow = `Routines set up right now (the truth: anything not listed here does NOT happen on its own, whatever an agent's job text says):\n${rts.length ? rts.map((r) => `- "${r.title}" by ${store.getAgent(r.agentId)?.name || r.agentId}, ${scheduleLabel(r.schedule)}${r.paused ? ' [paused]' : ''}${r.discord ? ', sent as a Discord DM' : ''}`).join('\n') : '(none)'}`;
     return [read('persona.md').replaceAll('{{NAME}}', promptName(a)), SAME_NAME(a), read('main-agents.md').replaceAll('{{VOICES}}', voices),
-      `Chris's helper agents right now:\n${list}`, routinesNow, read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:')) : memoryBlock(a), pub ? '' : teamNews(a), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
+      `Chris's helper agents right now:\n${list}`, routinesNow, read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:')) : memoryBlock(a), pub ? '' : teamNews(a), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
   }
   return [read('agent.md').replaceAll('{{NAME}}', a.name).replaceAll('{{ICON}}', a.icon).replaceAll('{{MAIN}}', promptName(store.getAgent('main'))),
     `Your job:\n${a.job}`, a.sources ? `Your sources / what you work from:\n${a.sources}` : '',
     teammates(a),
-    read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:')) : memoryBlock(a), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
+    read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:')) : memoryBlock(a), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
 }
 
 // The browser speed Chris chose (this overrides anything said about speed earlier in the chat).
@@ -117,6 +118,11 @@ const fn = (name, description, properties, required = []) =>
   ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
 
 const MEMORY_TOOLS = [
+  fn('action_log', 'Search the action log: everything you and the other agents really did (every tool used, for whom, whether it was done, failed or not allowed, and Chris\'s answer on cards). Use it when Chris asks "did you do that?", "what did you do yesterday?", "who opened that?", or before saying you did or didn\'t do something you don\'t remember. Answer from it truthfully.', {
+    query: { type: 'string', description: 'Words to look for (a site, app, file, tool, name); empty for everything' },
+    agent: { type: 'string', description: 'Only this agent\'s actions (its name); empty for all' },
+    hours: { type: 'number', description: 'How far back, in hours (default 48, up to 1440 = 60 days)' },
+  }),
   fn('remember', 'Save something to your long-term memory, on your own judgment (no need to ask). Use kind "rule" when Chris gives a lasting rule ("always…", "never…", "from now on…").', {
     text: { type: 'string', description: 'One clear sentence, written so it makes sense later.' },
     kind: { type: 'string', enum: ['fact', 'preference', 'rule', 'log'], description: 'fact about Chris or the work, his preference, a lasting rule, or a log of work you did' },
@@ -171,12 +177,30 @@ function parseArgs(call) {
 }
 
 /** Runs one tool. Returns { result (for the model), note (for the page) }. */
+// Every tool call is written to the action log (start, then end); searching the log itself isn't.
 async function runTool(agent, call, ctx) {
+  const name = call.function.name;
+  if (name === 'action_log') return runToolInner(agent, call, ctx);
+  const id = actions.startAction({ agent, tool: name, args: parseArgs(call), who: ctx.who || 'Chris' });
+  const prev = ctx.actionId;
+  ctx.actionId = id;
+  try {
+    const out = await runToolInner(agent, call, ctx);
+    actions.endAction(id, out || {});
+    return out;
+  } catch (e) {
+    actions.endAction(id, { error: e.message });
+    throw e;
+  } finally { ctx.actionId = prev; }
+}
+
+async function runToolInner(agent, call, ctx) {
   const args = parseArgs(call);
   const name = call.function.name;
   try {
     if (WORK_TOOL_NAMES.has(name)) return await runWorkTool(agent, name, args, ctx);
     switch (name) {
+      case 'action_log': return { result: actions.searchActions({ query: args.query, agent: args.agent, hours: args.hours, tz: cfg.timezone }), note: `📜 Looked in the action log${args.query ? `: ${String(args.query).slice(0, 40)}` : ''}` };
       case 'remember': {
         const kind = store.remember(agent.id, args.kind, args.text);
         return { result: kind ? `Saved as ${kind}.` : 'Nothing saved.', note: kind ? `${kind === 'rule' ? '📌 New rule' : '🧠 Remembered'}: ${args.text}` : null };
@@ -362,7 +386,9 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
   const usage = newUsage(extraUsage);
   const topLevel = !job;
   job ||= { requests: 0, max: TEAM_MAX_REQUESTS(), limitSaid: false };
-  const ctx = { signal, onEvent, sources: [], changed: false, userText, direct: !from && !routine, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id] };
+  // who the work is for, for the action log
+  const who = pub ? `${pub.who || 'someone'} on Discord${String(pub.channel || '').startsWith('voice:') ? ' (voice call)' : ''}` : routine ? `routine "${routine.title}"` : from ? `${from} (on Chris's behalf)` : source === 'discord' ? 'Chris on Discord' : 'Chris on the page';
+  const ctx = { who, signal, onEvent, sources: [], changed: false, userText, direct: !from && !routine, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id] };
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
   const steps = [], notes = [];

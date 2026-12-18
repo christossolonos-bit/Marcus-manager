@@ -80,6 +80,12 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - **Only reads:** nothing is changed, and it needs no administrator rights. Because of that, the processor's temperature isn't known: Windows only gives it to administrators.
 - **Credit:** the idea comes from [OpenSteward](https://github.com/seed0001/jarvis-fast)'s system monitor.
 
+## The action log ("did you do that?")
+- **Every action written down:** every tool an agent uses (opening a site, pressing an app button, writing a file, sending a DM, asking another agent…) is written to `data/actions.jsonl` when it starts and when it ends. Each entry has what was asked, who it was for (you on the page or on Discord, a routine, another agent, someone else on Discord), whether it was done, failed or not allowed, your answer on any Allow/Deny card, and how long it took. An action that never finished (a restart) shows as such.
+- **Searchable:** "did you close that?", "what did you do yesterday?", "who opened YouTube?". The agents search it with `action_log` (up to 60 days back), and each agent sees its own last few actions, so the answer comes from what really happened.
+- **Stays on your PC:** the file is in `data/` (never uploaded). Past 8 MB, the older half is dropped.
+- **Credit:** the idea comes from [OpenSteward](https://github.com/seed0001/jarvis-fast)'s audit log.
+
 ## YouTube account
 - **Sign-in:** you sign in to YouTube yourself in the agents' browser (🌐 Browser). The agents never type a password.
 - **Knowing who they are:** Marcus and the helpers always know whether the browser is signed in to YouTube. It's checked every 5 minutes while the browser is open, and `youtube_account` reads the account name and @handle in a background tab that closes again.

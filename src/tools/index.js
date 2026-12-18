@@ -7,6 +7,7 @@ import * as rem from '../reminders.js';
 import * as br from './browser.js';
 import * as apps from './apps.js';
 import { pcStatus } from './pc.js';
+import { noteApproval } from '../actions.js';
 import * as rt from '../routines.js';
 import { emailEnabled, findEmails, readEmail, emailWhen, saveDraft } from './email.js';
 import { dmOwner, discordStatus } from '../discord.js';
@@ -237,6 +238,7 @@ async function permit(ctx, agent, { key, category, risky, summary, detail, canAl
   if (!ctx.approve) return false;
   const decision = await ctx.approve({ agent, key, summary, detail, canAlways: canAlways && !byRule });
   if (decision === 'always') store.allowAlways(agent.id, key);
+  noteApproval(ctx.actionId, decision === 'once' ? 'allowed once' : decision === 'always' ? 'allowed always' : decision === 'deny' ? 'denied' : decision === 'away' ? 'skipped (Chris away)' : String(decision), summary);
   const ok = decision === 'once' || decision === 'always';
   if (decision === 'away') ctx.away = true;
   store.logActivity(agent.id, key, `${ok ? 'Allowed' : decision === 'deny' ? 'Denied' : decision === 'away' ? 'Skipped (routine, Chris away)' : `No answer (${decision})`}: ${summary}`, ok ? 'approved' : 'denied');
