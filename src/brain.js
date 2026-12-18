@@ -1,7 +1,7 @@
 // One turn for any agent: prompt, streaming reply, tool calls (create/update/ask agents, memory).
 import fs from 'node:fs';
 import path from 'node:path';
-import { streamChat, shortName } from './llm.js';
+import { streamChat, shortName, tiers } from './llm.js';
 import * as store from './agents.js';
 import { voiceList } from './voice.js';
 import { WORK_TOOLS, WORK_TOOL_NAMES, EMAIL_TOOLS, DISCORD_TOOLS, MUSIC_TOOLS, discordReady, emailEnabled, runWorkTool, isAskFirstRule } from './tools/index.js';
@@ -385,12 +385,22 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
       const out = await streamChat(messages, {
         tier: size, agentId, maxTokens: cfg.maxTokens, signal, tools: round < MAX_ROUNDS - 1 && !overLimit ? tools : undefined,
         onFallback: (from, to) => {
-          const note = `🔁 ${shortName(from)} is busy, so ${shortName(to)} answered.`;
-          if (!notes.includes(note)) { notes.push(note); onEvent?.({ type: 'note', text: note }); }
+          // said once when a stand-in takes over (or a different one does), not under every reply
+          if (standIn.get(from) === to) return;
+          standIn.set(from, to);
+          const note = `🔁 ${shortName(from)} isn't answering at NVIDIA right now, so ${shortName(to)} is standing in until it's back.`;
+          notes.push(note); onEvent?.({ type: 'note', text: note });
         },
         onDelta: (d) => { shown += d; onDelta?.(d); },
       });
       const { text, toolCalls } = out;
+      // the first model of the list answered again after a stand-in: say so once
+      const first = (tiers()[size] || [])[0];
+      if (out.model === first && standIn.has(first)) {
+        standIn.delete(first);
+        const note = `✅ ${shortName(first)} is back.`;
+        notes.push(note); onEvent?.({ type: 'note', text: note });
+      }
       addUsage(usage, out); if (parentUsage) addUsage(parentUsage, out);
       ctx.job.requests += 1 + (out.failedAttempts || 0);
       lastText = text;
@@ -474,6 +484,9 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
   // a routine's text is only its message (empty when it only had thoughts about the routine itself)
   return { text: routine ? routineMessage : shown.trim(), thoughts: routineThoughts, interrupted, usage: usageView(usage) };
 }
+
+// Which model is standing in for which (first model of a list -> the one answering instead), so the note is said once.
+const standIn = new Map();
 
 // ---------- thoughts (the page's Thoughts box) ----------
 let thoughtListener = null;

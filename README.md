@@ -68,12 +68,13 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 
 ## Models: sizes, providers and backups
 Free models from **NVIDIA** and **OpenRouter** (`OPENROUTER_API_KEY`) are grouped by size in `src/llm.js`. Each list is tried in order:
-- **Big:** Nemotron Ultra 550B (NVIDIA), Ultra 550B (OpenRouter), GLM 5.3, then the small models. Used for talking with the main assistant, research, and planning.
+- **Big:** Nemotron Ultra 550B, then Super VL 120B, then Lightning 30B (all NVIDIA); after those the OpenRouter copies (Ultra 550B, GLM 5.3, Lightning) and Qwen4 35B. Used for talking with the main assistant, research, and planning.
 - **Small:** Nemotron Lightning 30B (NVIDIA, then OpenRouter), Qwen4 35B, Nano Omni 30B, then Ultra as a last resort. Used by helper agents by default and by "only tell me if…" routines.
 - **Vision:** Super VL 120B (NVIDIA), Gemma 4 31B (OpenRouter), Super VL (OpenRouter), Gemma 4 26B, Nano Omni 30B. Looking is capped at 35 seconds; if every vision model is busy, the agent says it couldn't see the picture.
 - **Model size per agent:** set it in ⓘ Details. The main assistant defaults to Big and helpers to Small. Research requests always use Big.
 - **OpenRouter:** only models whose names end in `:free` are ever called, so nothing can cost money. The allowance is 1,000 free requests a day (accounts that have bought credits; otherwise 50), resetting at midnight UTC. When it's nearly used up, OpenRouter models are skipped.
-- **Backups:** a model that fails, or doesn't *start* answering within 25 seconds (20 for pictures), is skipped for 3 minutes, and a note says which model answered. Once a model is answering, its reply can take as long as it needs; it's only stopped if it goes silent for 60 seconds.
+- **Backups:** a model that fails, or doesn't *start* answering within 25 seconds (20 for pictures), is skipped for 3 minutes. A note says once which model is standing in (not under every reply), and another when the first one is back. Once a model is answering, its reply can take as long as it needs; it's only stopped if it goes silent for 60 seconds.
+- **Taking over a reply:** the model that takes over gets everything done so far, plus a note with Chris's request. If the first model stopped partway through a reply, the next one gets the words already said and carries on from the last word, so the reply isn't lost.
 - **Made-up errors:** small models sometimes write a fake error such as "[Error: Max turns (10) exceeded]" instead of an answer. A helper's or routine's reply like that is rejected, and the next model is tried.
 - **Research:** always uses the Big model. Within a job, only the 3 newest web pages are kept in full; older ones and earlier chats are shortened, so research stays fast and small.
 - **Changing the lists:** use `MODELS_BIG`, `MODELS_SMALL` and `MODELS_VISION` in `.env`.

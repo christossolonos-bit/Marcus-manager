@@ -24,11 +24,14 @@ const PROVIDERS = {
 };
 
 const DEFAULT_TIERS = {
+  // Ultra first; when NVIDIA can't run it, the Super 120B (the vision model, which also uses tools well), then Lightning.
+  // The OpenRouter copies come after, for when NVIDIA itself is down.
   big: [
     'nvidia:nvidia/nemotron-3-ultra-550b-a55b',
+    'nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b',
+    'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
     'openrouter:nvidia/nemotron-3-ultra-550b-a55b:free',
     'openrouter:z-ai/glm-5.3:free',
-    'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
     'openrouter:nvidia/nemotron-3.5-lightning:free',
     'nvidia:qwen/qwen4-35b-a3b',
   ],
@@ -136,24 +139,29 @@ async function post(id, body, signal, firstMs = 0, idleMs = 0) {
 const resting = new Map(); // model id -> time it may be tried again
 const REST_MS = 3 * 60 * 1000;
 
+/**
+ * Tries the models in order. When one fails, the next takes over the same reply: it gets the same messages,
+ * a note with Chris's request (so it knows what it is doing), and, when the first had already said part of
+ * the reply, those words to carry on from.
+ */
 async function withBackups(models, attempt, { signal, onFallback, agentId }) {
   if (!models.length) throw new Error('No model is available (check the API keys in .env).');
   const now = Date.now();
   const ready = models.filter((m) => (resting.get(m) || 0) <= now);
   const order = ready.length ? [...ready, ...models.filter((m) => !ready.includes(m))] : models;
-  let lastErr;
+  let lastErr, said = '';
   const tried = [];
   for (const m of order) {
     try {
-      const out = await attempt(m);
+      const out = await attempt(m, tried.length ? { from: tried.at(-1), said } : null);
       resting.delete(m);
       recordModel({ id: m, agentId, ok: true, tokens: out.tokens });
       if (m !== models[0]) onFallback?.(models[0], m, lastErr);
-      return { ...out, model: m, failedAttempts: tried.length };
+      return { ...out, text: said + out.text, model: m, failedAttempts: tried.length };
     } catch (e) {
       recordModel({ id: m, agentId, ok: false, tokens: e.tokens });
       if (signal?.aborted) { e.attempts = tried.length + 1; throw e; }
-      if (e.afterText) throw e; // half a reply is already on screen
+      if (e.said) said += e.said; // part of the reply is already on screen: the next model carries on from it
       lastErr = e; tried.push(m);
       resting.set(m, Date.now() + REST_MS);
       console.warn(`[models] ${m} failed (${e.message.slice(0, 120)}); trying the next one`);
@@ -197,7 +205,21 @@ const estimate = (s) => Math.ceil(String(s || '').length / 4);
  */
 export async function streamChat(messages, { tier = 'big', models, maxTokens = 700, signal, onDelta, tools, onFallback, agentId }) {
   const ids = models?.length ? models : tiers()[tier] || tiers().big;
-  return withBackups(ids, (m) => streamOne(m, messages, { maxTokens, signal, onDelta, tools }), { signal, onFallback, agentId });
+  return withBackups(ids, (m, handover) => streamOne(m, handover ? withHandover(messages, handover) : messages, { maxTokens, signal, onDelta, tools }), { signal, onFallback, agentId });
+}
+
+/** The messages for a model taking over a reply from one that stopped: Chris's request, and what was already said. */
+function withHandover(messages, { from, said }) {
+  const text = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((p) => p.type === 'text').map((p) => p.text).join(' ') : '');
+  // Chris's request: his last message in this conversation (labels like "[On Discord…]" left out)
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user' && !/^\[(That was only|The request limit|Chris, while you were working)/.test(text(m.content)));
+  const request = text(lastUser?.content).replace(/^(\[[^\]]*\]\s*)+/, '').replace(/\s+/g, ' ').trim().slice(0, 600);
+  const done = messages.slice(messages.indexOf(lastUser) + 1).filter((m) => m.role === 'tool').length;
+  const note = `[Handover: ${shortName(from)} was answering this and stopped, so you are taking over the same reply. ` +
+    `Chris's request: "${request || '(see his last message above)'}". ` +
+    (done ? `${done} tool step(s) for it are already done above; carry on from there, don't redo them. ` : '') +
+    (said ? `Your reply so far (already shown to him): "${said.slice(-1500)}". Continue straight on from the last word, without repeating any of it.` : 'Answer it now.') + ']';
+  return [...messages, { role: 'user', content: note }];
 }
 
 async function streamOne(id, messages, { maxTokens, signal, onDelta, tools }) {
@@ -251,7 +273,7 @@ async function streamOne(id, messages, { maxTokens, signal, onDelta, tools }) {
     const late = timedOut();
     const err = late && !signal?.aborted ? new Error(late) : e;
     err.tokens = tokens();
-    if (full && onDelta) err.afterText = true; // only when Chris has already seen part of it
+    if (full && onDelta && !calls.length) err.said = full; // part of the reply is on screen: the next model continues it
     throw err;
   } finally { stop(); }
 }
