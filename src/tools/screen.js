@@ -54,4 +54,18 @@ export function glowOff() {
 /** While fn runs, the screen glows. */
 export async function whileLooking(fn) { await glowOn(); try { return await fn(); } finally { glowOff(); } }
 
+// The button numbers on the screen itself, at each button (from the latest list), so Chris sees which is which.
+// They go when a new list replaces them, or after SCREEN_NUMBERS_S seconds (default 120; 0 turns them off).
+let labelTimer = null;
+const numbersFor = () => Number(process.env.SCREEN_NUMBERS_S ?? 120);
+export function showNumbers(buttons) {
+  if (process.platform !== 'win32' || !numbersFor()) return;
+  clearTimeout(labelTimer);
+  const items = buttons.filter((b) => b.box?.length === 4 && b.box[2] > 0 && b.box[3] > 0).slice(0, 300)
+    .map((b) => [b.num, ...b.box.map((v) => Math.round(v))].join(',')).join(';');
+  say(items ? `labels ${items}` : 'labels clear').catch((e) => console.warn('[screen] numbers:', e.message));
+  labelTimer = setTimeout(clearNumbers, numbersFor() * 1000);
+}
+export function clearNumbers() { clearTimeout(labelTimer); if (proc) say('labels clear').catch(() => {}); }
+
 export function stopScreen() { try { proc?.stdin.write('quit\n'); proc?.stdin.end(); } catch {} setTimeout(() => { try { proc?.kill(); } catch {} }, 1500); }

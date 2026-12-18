@@ -13,6 +13,9 @@ $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+# real screen pixels on every monitor (the screen helper draws the button numbers in the same pixels)
+Add-Type -Namespace Dpi -Name Aware -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
+try { if (-not [Dpi.Aware]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))) { [void][Dpi.Aware]::SetProcessDPIAware() } } catch { [void][Dpi.Aware]::SetProcessDPIAware() }
 
 $AE = [System.Windows.Automation.AutomationElement]
 $CT = [System.Windows.Automation.ControlType]
