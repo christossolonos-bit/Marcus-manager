@@ -143,7 +143,7 @@ function historyView(a) {
     return [
       { role: 'user', content: user, image: t.image, source: t.source === 'discord' ? undefined : t.source, from },
       ...steers,
-      ...((t.shown || t.reply || t.notes) ? [{ role: 'assistant', content: t.shown || t.reply, interrupted: t.interrupted, notes: t.notes, sources: t.sources, usage: t.usage }] : []),
+      ...((t.shown || t.reply || t.notes) ? [{ role: 'assistant', content: t.shown || t.reply, interrupted: t.interrupted, notes: t.notes, buttons: t.buttons, sources: t.sources, usage: t.usage }] : []),
     ];
   });
 }

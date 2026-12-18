@@ -405,7 +405,9 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
   job ||= { requests: 0, max: TEAM_MAX_REQUESTS(), limitSaid: false };
   // who the work is for, for the action log
   const who = pub ? `${pub.who || 'someone'} on Discord${String(pub.channel || '').startsWith('voice:') ? ' (voice call)' : ''}` : routine ? `routine "${routine.title}"` : from ? `${from} (on Chris's behalf)` : source === 'discord' ? 'Chris on Discord' : 'Chris on the page';
-  const ctx = { who, signal, onEvent, sources: [], changed: false, userText, direct: !from && !routine, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id] };
+  let buttonList = null; // the last app button list shown in this reply (kept with it, so it's there after a reload)
+  const sendEvent = (ev) => { if (ev?.type === 'buttons') buttonList = { title: ev.title, items: ev.items }; onEvent?.(ev); };
+  const ctx = { who, signal, onEvent: sendEvent, sources: [], changed: false, userText, direct: !from && !routine, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id] };
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
   const steps = [], notes = [];
@@ -523,7 +525,7 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
         at: new Date().toISOString(), user: userContent, from, image: image || undefined, source, steps,
         publicChannel: pub?.channel, publicWho: pub?.who,
         usage: usageView(usage),
-        reply: reply + (interrupted && reply ? ' …' : ''), shown: routine ? reply : shown.trim(), thoughts: routineThoughts || undefined, notes: notes.length ? notes : undefined, sources: ctx.sources.length ? dedupe(ctx.sources) : undefined, interrupted: interrupted || undefined,
+        reply: reply + (interrupted && reply ? ' …' : ''), shown: routine ? reply : shown.trim(), thoughts: routineThoughts || undefined, notes: notes.length ? notes : undefined, buttons: buttonList || undefined, sources: ctx.sources.length ? dedupe(ctx.sources) : undefined, interrupted: interrupted || undefined,
       });
       // a thought kept to bring up has had its chance once Chris has talked to the agent himself
       if (agent.bringUp && !from && !routine && !pub && reply) { delete agent.bringUp; store.saveAgent(agentId); }

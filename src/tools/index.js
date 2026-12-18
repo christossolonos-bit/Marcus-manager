@@ -12,6 +12,7 @@ import * as rt from '../routines.js';
 import { emailEnabled, findEmails, readEmail, emailWhen, saveDraft } from './email.js';
 import { dmOwner, discordStatus, listGuests, findGuest, setGuest } from '../discord.js';
 import { playMusic, musicControl, findRadioStations } from '../discordVoice.js';
+import { whileLooking } from './screen.js';
 
 let seeFn = null;
 /** The vision function (image, question) => description, for browser_look_at_screen. */
@@ -96,6 +97,9 @@ export const WORK_TOOLS = [
     name: { type: 'string', description: 'save/run/delete: the app routine\'s name' },
     steps: { type: 'number', description: 'save: only the last N steps' },
   }, ['action']),
+  fn('look_at_screen', 'Look at Chris\'s screen right now, as text with numbers (no picture): which apps are open, and for the app in front (or the one named) all the text it shows and its numbered buttons, exactly as Windows reads them. Use it when he says "look at my screen", "can you see this?", "what does this say?". Then he can say a number or a name and you press it with the app tool. A neon glow lights the edges of his screens while you look, so he knows.', {
+    app: { type: 'string', description: 'Optional: the app to look at (its program or a word of its window title); none: the one in front' },
+  }),
   fn('pc_status', 'Check how Chris\'s PC is doing: graphics card (temperature, load, video memory, fan, power), processor load, memory, drives (free space) and disk health, the busiest programs, network, antivirus and firewall, and Windows errors in the last 24 hours, plus the highs of the last 24 hours. Use it for "why is my PC slow / hot / loud?", "how much space is left?", "is my antivirus on?", "did anything crash?". Only reads. Explain what the numbers mean in plain words, and suggest what he could do; never change anything yourself.', {
     part: { type: 'string', enum: ['all', 'gpu', 'cpu', 'memory', 'disks', 'processes', 'network', 'security', 'problems'], description: 'Only one part (faster), or all' },
   }),
@@ -222,6 +226,7 @@ const CATEGORY_WORDS = {
   reminders: /\b(remind|reminder|alarm)/i,
   browser: /\b(browser|website|site|click|form|sign(ing)? in|log(ging)? in|account|order|buy|send)/i,
   apps: /\b(apps?|programs?|desktop|buttons?|discord|spotify|obs)\b/i,
+  screen: /\b(screen|screens|monitors?|look(ing)? at my)\b/i,
   all: /\b(anything|everything|any action|all actions|any tool)/i,
 };
 const ASK_FIRST = /\b(ask|check with|confirm with)\b[^.]*\b(first|before)\b|\bbefore\b[^.]*\b(ask|check with|confirm)\b|\bwithout asking\b/i;
@@ -461,7 +466,17 @@ export async function runWorkTool(agent, name, args, ctx) {
       setTimeout(() => rt.runRoutine(r.id, { manual: true }), 1500);
       return { result: `"${r.title}" will run as soon as this reply is finished; its result appears in ${store.getAgent(r.agentId)?.name || 'its agent'}'s chat. Tell Chris that briefly.`, note: `🔁 Running now: ${r.title}` };
     }
-    case 'app': return runAppTool(agent, args, ctx, log);
+    case 'app': return ['buttons', 'read', 'press', 'fill', 'run'].includes(String(args?.action)) ? whileLooking(() => runAppTool(agent, args, ctx, log)) : runAppTool(agent, args, ctx, log);
+    case 'look_at_screen': {
+      const summary = 'Look at your screen';
+      if (!await permit(ctx, agent, { key: 'screen', category: 'screen', risky: false, summary })) return refused(summary, ctx);
+      try {
+        const out = await whileLooking(() => apps.lookAtScreen(args.app));
+        log(`Looked at Chris's screen (${out.app})`, 'screen');
+        return { result: out.text, note: `👀 Looked at your screen: ${out.app}` };
+      } catch (e) { return { result: `Error: ${e.message}`, note: `⚠️ look_at_screen: ${e.message.slice(0, 80)}` }; }
+      finally { const l = apps.takeShown(); if (l?.items?.length) ctx.onEvent?.({ type: 'buttons', ...l }); }
+    }
     case 'pc_status': {
       const { text, notes } = await pcStatus(String(args.part || 'all'));
       return { result: text, note: `🖥️ Checked the PC${notes.length ? `: ${notes[0]}` : ''}` };
@@ -573,7 +588,12 @@ async function runAppTool(agent, args, ctx, log) {
   const a = args || {};
   const action = String(a.action || '');
   const ask = (summary, risky, detail = '') => permit(ctx, agent, { key: risky ? 'apps:risky' : 'apps', category: 'apps', risky, canAlways: !risky, summary, detail });
+  // the numbered list just made is shown in the chat, so Chris can read it and say a name or number
+  const showList = () => { const l = apps.takeShown(); if (l?.items?.length) ctx.onEvent?.({ type: 'buttons', ...l }); };
   try {
+    return await runApp();
+  } catch (e) { return { result: `Error: ${e.message}`, note: `⚠️ app: ${e.message.slice(0, 80)}` }; } finally { showList(); }
+  async function runApp() {
     switch (action) {
       case 'windows': return { result: await apps.windowList() };
       case 'read': return { result: await apps.readApp(a.app), note: `🪟 Read ${String(a.app || 'the top app')}` };
@@ -600,8 +620,8 @@ async function runAppTool(agent, args, ctx, log) {
         const summary = action === 'fill' ? `Type "${String(a.text).slice(0, 60)}" into "${b.name || 'a box'}" in ${where}` : `Press "${b.name || `button ${found.n}`}" in ${where}`;
         if (!await ask(summary, risky)) return refused(summary, ctx);
         const out = await apps.pressFound(found, action === 'fill' ? String(a.text) : undefined);
-        log(out, 'app');
-        return { result: `${out} List the buttons again to see what changed.`, note: `🪟 ${out.replace(/\.$/, '')}` };
+        log(out.done, 'app');
+        return { result: out.text, note: `🪟 ${out.done.replace(/\.$/, '')}` };
       }
       case 'save': return { result: apps.saveAppRoutine(a.name, a.steps), note: a.name ? `💾 Saved app routine: ${a.name}` : undefined };
       case 'routines': {
@@ -621,7 +641,7 @@ async function runAppTool(agent, args, ctx, log) {
       case 'delete': return { result: apps.deleteAppRoutine(a.name), note: `🗑️ App routine: ${a.name}` };
       default: return { result: 'Error: action is windows, open, buttons, press, fill, save, run, routines or delete.' };
     }
-  } catch (e) { return { result: `Error: ${e.message}`, note: `⚠️ app: ${e.message.slice(0, 80)}` }; }
+  }
 }
 
 async function runBrowserTool(agent, name, args, ctx, log) {

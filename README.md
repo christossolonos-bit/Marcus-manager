@@ -73,6 +73,12 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - **App routines:** "save that as go live" keeps the last steps (from the last 15 minutes), and "do go live" runs them again. They're saved in `data/app-routines/`.
 - **Credit:** adapted from [OpenSteward](https://github.com/seed0001/jarvis-fast) (MIT License, © 2026 seed0001 and the OpenSteward contributors): `src/tools/app-buttons.ps1` and `src/tools/apps.js`.
 
+## Looking at your screen
+- **As text, with numbers:** "look at my screen" reads it the way a web page is read, with no picture and nothing sent to a vision model. The agent gets the open apps, the text the app in front shows, and its numbered buttons. Then you can say "press 12" or "press Share Your Screen".
+- **The neon glow:** while an agent is looking at your screen or working an app's buttons, a soft cyan light glows around the edges of every monitor. It's click-through, never takes the focus, and is left out of screenshots and screen shares. `SCREEN_GLOW=off` turns it off, and `SCREEN_GLOW_COLOUR=#ff00ff` changes the colour.
+- **The button list in the chat:** every list of an app's buttons is shown in the chat, numbered. Clicking one puts "Press 12, "Share Your Screen"" in the message box.
+- **Numbers that stay right:** a number always means the button it had in the list you saw, even in a filtered list. Before pressing, the app is read again, and the same button is found by its name and place. If it's gone (Discord swaps "Stream" for "Stop Streaming"), nothing is pressed, and you get the new list. After each press, the agent sees what changed and the new list.
+
 ## Watching the PC
 - **Ask:** "Marcus, why is my PC slow / hot / loud?", "how much space is left?", "is my antivirus on?", "did anything crash today?".
 - **Readings (`pc_status`):** the graphics card (temperature, load, video memory, fan, power, from the NVIDIA driver), processor load, memory, free space on each drive, disk health, the busiest programs, network, antivirus and firewall, and Windows errors from the last 24 hours. What stands out comes first.

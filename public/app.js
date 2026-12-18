@@ -161,6 +161,29 @@ function addNote(bubble, text) {
   return n;
 }
 
+// An app's buttons, numbered, as the agent sees them: read a name or number out ("press 12", "press Share Your Screen"),
+// or click one to put "press …" in the message box. Only the newest list in a reply is kept.
+function addButtonList(bubble, list) {
+  bubble.querySelector('.btnlist')?.remove();
+  const box = document.createElement('details');
+  box.className = 'btnlist'; box.open = true;
+  const head = document.createElement('summary');
+  head.textContent = `🪟 ${list.title} · ${list.items.length} buttons`;
+  const ol = document.createElement('div');
+  ol.className = 'items';
+  for (const it of list.items) {
+    const li = document.createElement('div');
+    li.className = 'it';
+    li.title = 'Click to ask for this one';
+    li.innerHTML = `<span class="n">${it.num}.</span><span><b>${esc(it.name)}</b>${it.kind && it.kind !== 'button' ? ` <span class="k">${esc(it.kind)}</span>` : ''}</span>`;
+    li.onclick = () => { const i = document.getElementById('input'); if (i) { i.value = `Press ${it.num}, "${it.name}"`; i.focus(); } };
+    ol.append(li);
+  }
+  box.append(head, ol);
+  bubble.querySelector('.body').before(box);
+  scrollDown();
+}
+
 // ---------------- voice out ----------------
 // Fish Audio (Nova): the server makes ONE request per reply and streams the mp3 here.
 // Browser speech is only a fallback when the server has no Fish key.
@@ -516,6 +539,8 @@ async function send(text) {
           addSources(bubble, ev.items);
         } else if (ev.type === 'note') {
           addNote(bubble, ev.text);
+        } else if (ev.type === 'buttons') {
+          addButtonList(bubble, ev);
         } else if (ev.type === 'agents') {
           loadAgents();
         } else if (ev.type === 'asking') {
@@ -640,6 +665,7 @@ async function selectAgent(id) {
       if (m.speakup) bubble.classList.add('speakup');
       if (m.routine) bubble.classList.add('routine');
       for (const n of m.notes || []) addNote(bubble, n);
+      if (m.buttons) addButtonList(bubble, m.buttons);
       addSources(bubble, m.sources);
       if (m.usage) addUsageMeta(bubble, m.usage);
     }

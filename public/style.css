@@ -262,3 +262,12 @@ button.danger { border-color: #6b2f36; color: #ffb3b3; background: transparent; 
   .live-view.big .live-screen { height: auto; min-height: 120px; }
   .live-view.big .live-screen img { height: auto; max-height: 60vh; }
 }
+
+/* an app's numbered buttons in the chat */
+.btnlist { margin: 6px 0; border: 1px solid var(--line, #2a3140); border-radius: 10px; padding: 6px 10px; max-width: 100%; box-sizing: border-box; }
+.btnlist summary { cursor: pointer; font-size: 12.5px; opacity: .85; overflow-wrap: anywhere; }
+.btnlist .items { margin: 6px 0 2px; max-height: 320px; overflow-y: auto; overflow-x: hidden; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr)); column-gap: 16px; font-size: 13px; }
+.btnlist .it { display: flex; gap: 6px; cursor: pointer; padding: 1px 0; min-width: 0; overflow-wrap: anywhere; }
+.btnlist .n { flex: none; min-width: 2.4em; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; opacity: .75; }
+.btnlist .it:hover b { text-decoration: underline; }
+.btnlist .k { font-size: 11px; opacity: .6; }
