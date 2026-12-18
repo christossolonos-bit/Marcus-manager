@@ -110,18 +110,23 @@ export function updateAgent(id, patch) {
   return a;
 }
 
-export function remember(id, kind, text) {
+export function remember(id, kind, text, own = false) {
   const a = cache.get(id);
   text = clip(text, 500);
   if (!a || !text) return null;
   if (kind === 'rule') { if (!a.rules.includes(text)) a.rules.push(text); }
   else {
     kind = ['fact', 'preference', 'log'].includes(kind) ? kind : 'fact';
-    if (!a.memory.some((m) => m.text.toLowerCase() === text.toLowerCase())) a.memory.push({ at: new Date().toISOString(), kind, text });
+    const same = a.memory.find((m) => m.text.toLowerCase() === text.toLowerCase());
+    if (same) { same.used = (same.used || 0) + 1; same.lastUsed = new Date().toISOString(); if (own) same.own = true; } // said again: held more strongly
+    else a.memory.push({ at: new Date().toISOString(), kind, text, ...(own ? { own: true } : {}) });
   }
   save(a);
   return kind;
 }
+
+/** Saves an agent after its memories' use counts changed. */
+export function saveAgent(id) { const a = cache.get(id); if (a) save(a); }
 
 export function forget(id, text) {
   const a = cache.get(id);

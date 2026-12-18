@@ -80,6 +80,14 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - **Only reads:** nothing is changed, and it needs no administrator rights. Because of that, the processor's temperature isn't known: Windows only gives it to administrators.
 - **Credit:** the idea comes from [OpenSteward](https://github.com/seed0001/jarvis-fast)'s system monitor.
 
+## Memory: recall by meaning, and fading
+- **Recall:** "what did we decide about the server?", "what did I say about my laptop last week?". The agents search all their past conversations with you (including chats archived with New chat) and their saved memories by meaning, with `recall`. Only the newest messages are sent with each reply, so this is how they reach further back.
+- **By meaning:** this uses the bge-m3 model on your PC through Ollama. The assistant starts Ollama by itself if it's installed but not running. The meaning vectors are kept in `data/embeddings/`. Without Ollama, the same search matches words. `MEMORY_SEARCH=words` in `.env` forces that.
+- **Earlier talk, when you point back:** when your message points back in time ("remind me…", "what did we…", "last time", "again"), the closest older exchanges are added to the agent's context by themselves.
+- **Fading:** a saved fact that keeps being used is held more strongly. One that isn't fades, with a half-life of 30 days, and after about 70 days unused it's no longer put in every prompt. It isn't deleted, and recall still finds it. Facts you told them yourself ("remember that…") and your preferences never fade. The memories that match your message come first.
+- **Public chats stay apart:** Discord chats with other people are never searched for your conversations, and the other way round.
+- **Credit:** the idea comes from [OpenSteward](https://github.com/seed0001/jarvis-fast)'s memory.
+
 ## The action log ("did you do that?")
 - **Every action written down:** every tool an agent uses (opening a site, pressing an app button, writing a file, sending a DM, asking another agent…) is written to `data/actions.jsonl` when it starts and when it ends. Each entry has what was asked, who it was for (you on the page or on Discord, a routine, another agent, someone else on Discord), whether it was done, failed or not allowed, your answer on any Allow/Deny card, and how long it took. An action that never finished (a restart) shows as such.
 - **Searchable:** "did you close that?", "what did you do yesterday?", "who opened YouTube?". The agents search it with `action_log` (up to 60 days back), and each agent sees its own last few actions, so the answer comes from what really happened.

@@ -8,6 +8,7 @@ import { WORK_TOOLS, WORK_TOOL_NAMES, EMAIL_TOOLS, DISCORD_TOOLS, MUSIC_TOOLS, d
 import { workspaceOf } from './tools/files.js';
 import { takePlace } from './team.js';
 import * as actions from './actions.js';
+import { pickForPrompt, recall } from './memory.js';
 import { listRoutines, deleteRoutine, scheduleLabel } from './routines.js';
 import { getSpeed, youtubeState } from './tools/browser.js';
 import { discordStatus, ownerCalls } from './discord.js';
@@ -44,12 +45,14 @@ function nowLine() {
 }
 const read = (f) => fs.readFileSync(path.join(ROOT, 'src', f), 'utf8');
 
-function memoryBlock(a) {
+function memoryBlock(a, pick) {
   const parts = [];
   if (a.rules.length) parts.push(`Lasting rules from Chris (always follow these, they override anything else):\n${a.rules.map((r) => `- ${r}${isAskFirstRule(r) ? ' (Enforced automatically: when you use the tool, an approval card asks Chris. So do NOT ask him in words; just use the tool.)' : ''}`).join('\n')}`);
-  const mem = a.memory.slice(-60);
-  if (mem.length) parts.push(`What you remember (with the date you saved it; "log" is your own work log):\n${mem.map((m) => `- [${day(m.at)}, ${m.kind}] ${m.text}`).join('\n')}`);
+  const mem = pick ? pick.memories : a.memory.slice(-60);
+  if (mem.length) parts.push(`What you remember (with the date you saved it; "log" is your own work log; "his words" means Chris said it himself):\n${mem.map((m) => `- [${day(m.at)}, ${m.kind}${m.own ? ', his words' : ''}] ${m.text}`).join('\n')}` +
+    (pick?.faded ? `\n(${pick.faded} older memories have faded because they weren't used; recall still finds them.)` : ''));
   else parts.push('You have no saved memories yet.');
+  if (pick?.related?.length) parts.push(`From earlier conversations with Chris that look related to what he just said (older than the chat below; things may have changed since):\n${pick.related.map((r) => `--- ${day(r.at)}:\n${r.text}`).join('\n')}`);
   return parts.join('\n\n');
 }
 
@@ -72,7 +75,7 @@ function teamNews(a) {
     items.map((r) => `- ${Date.parse(r.at) > lastTalk ? 'NEW ' : ''}[${new Date(r.at).toLocaleString('en-GB', { timeZone: cfg.timezone, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}] ${r.icon} ${r.name}, ${r.kind === 'routine' ? `routine "${r.title}"` : r.kind === 'discord' ? 'on Discord' : 'asked by Chris'}: "${r.asked}"${r.did ? `; did: ${r.did}` : ''}; result: ${r.result}`).join('\n');
 }
 
-function systemPrompt(a, pub) {
+function systemPrompt(a, pub, pick) {
   const voices = voiceList().map((v) => v.name).join(', ');
   if (a.main) {
     const helpers = store.listAgents().filter((x) => !x.main);
@@ -82,12 +85,12 @@ function systemPrompt(a, pub) {
     const rts = listRoutines();
     const routinesNow = `Routines set up right now (the truth: anything not listed here does NOT happen on its own, whatever an agent's job text says):\n${rts.length ? rts.map((r) => `- "${r.title}" by ${store.getAgent(r.agentId)?.name || r.agentId}, ${scheduleLabel(r.schedule)}${r.paused ? ' [paused]' : ''}${r.discord ? ', sent as a Discord DM' : ''}`).join('\n') : '(none)'}`;
     return [read('persona.md').replaceAll('{{NAME}}', promptName(a)), SAME_NAME(a), read('main-agents.md').replaceAll('{{VOICES}}', voices),
-      `Chris's helper agents right now:\n${list}`, routinesNow, read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:')) : memoryBlock(a), pub ? '' : teamNews(a), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
+      `Chris's helper agents right now:\n${list}`, routinesNow, read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:')) : memoryBlock(a, pick), pub ? '' : teamNews(a), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
   }
   return [read('agent.md').replaceAll('{{NAME}}', a.name).replaceAll('{{ICON}}', a.icon).replaceAll('{{MAIN}}', promptName(store.getAgent('main'))),
     `Your job:\n${a.job}`, a.sources ? `Your sources / what you work from:\n${a.sources}` : '',
     teammates(a),
-    read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:')) : memoryBlock(a), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
+    read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:')) : memoryBlock(a, pick), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
 }
 
 // The browser speed Chris chose (this overrides anything said about speed earlier in the chat).
@@ -126,7 +129,12 @@ const MEMORY_TOOLS = [
   fn('remember', 'Save something to your long-term memory, on your own judgment (no need to ask). Use kind "rule" when Chris gives a lasting rule ("always…", "never…", "from now on…").', {
     text: { type: 'string', description: 'One clear sentence, written so it makes sense later.' },
     kind: { type: 'string', enum: ['fact', 'preference', 'rule', 'log'], description: 'fact about Chris or the work, his preference, a lasting rule, or a log of work you did' },
+    his_words: { type: 'boolean', description: 'true when Chris told you this himself ("remember that…", "my birthday is…"); those never fade. false for what you worked out or noted yourself' },
   }, ['text', 'kind']),
+  fn('recall', 'Search your past conversations with Chris (including older, archived chats) and all your saved memories, by meaning: "what did we decide about the server?", "what did I say about my laptop last week?", "when did I last ask about X?". Use it whenever Chris refers to something from before that isn\'t in the chat above, or you aren\'t sure. Answer from what it finds, with when it was said.', {
+    query: { type: 'string', description: 'What to look for, in a few words or a sentence' },
+    days: { type: 'number', description: 'Only the last N days (optional)' },
+  }, ['query']),
   fn('forget', 'Remove memories or rules that contain this text (when Chris says something is wrong or no longer true).', {
     text: { type: 'string' },
   }, ['text']),
@@ -201,8 +209,13 @@ async function runToolInner(agent, call, ctx) {
     if (WORK_TOOL_NAMES.has(name)) return await runWorkTool(agent, name, args, ctx);
     switch (name) {
       case 'action_log': return { result: actions.searchActions({ query: args.query, agent: args.agent, hours: args.hours, tz: cfg.timezone }), note: `📜 Looked in the action log${args.query ? `: ${String(args.query).slice(0, 40)}` : ''}` };
+      case 'recall': {
+        const r = await recall(agent, String(args.query || ''), { days: args.days });
+        store.saveAgent(agent.id);
+        return { result: r.text, note: `🔎 Recalled: ${String(args.query || '').slice(0, 50)}${r.how === 'words' ? ' (by words)' : ''}` };
+      }
       case 'remember': {
-        const kind = store.remember(agent.id, args.kind, args.text);
+        const kind = store.remember(agent.id, args.kind, args.text, !!args.his_words);
         return { result: kind ? `Saved as ${kind}.` : 'Nothing saved.', note: kind ? `${kind === 'rule' ? '📌 New rule' : '🧠 Remembered'}: ${args.text}` : null };
       }
       case 'forget': {
@@ -375,8 +388,11 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
     : pub ? WORK_TOOLS.filter((t) => ['web_search', 'read_webpage'].includes(t.function.name))
     : browser ? withTeam.filter((t) => !(t.function.name === 'browser_do' && getSpeed() === 'careful'))
     : withTeam.filter((t) => !t.function.name.startsWith('browser_'));
+  // the memories for this message (matching ones first, faded ones left out) and closely related older talk
+  const memPick = pub ? null : await pickForPrompt(agent, userText, cfg.historyTurns).catch(() => null);
+  if (memPick?.touched) store.saveAgent(agent.id);
   const messages = [
-    { role: 'system', content: systemPrompt(agent, pub) },
+    { role: 'system', content: systemPrompt(agent, pub, memPick) },
     ...historyMessages(agent, pub),
     { role: 'user', content: from ? `[Message from ${from}, on Chris's behalf]\n${userContent}` : userContent },
   ];
