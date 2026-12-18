@@ -8,7 +8,7 @@ import { WORK_TOOLS, WORK_TOOL_NAMES, EMAIL_TOOLS, DISCORD_TOOLS, MUSIC_TOOLS, d
 import { workspaceOf } from './tools/files.js';
 import { takePlace } from './team.js';
 import { listRoutines, deleteRoutine, scheduleLabel } from './routines.js';
-import { getSpeed } from './tools/browser.js';
+import { getSpeed, youtubeState } from './tools/browser.js';
 import { discordStatus, ownerCalls } from './discord.js';
 import { callSummary, inCall } from './discordVoice.js';
 
@@ -81,15 +81,26 @@ function systemPrompt(a, pub) {
     const rts = listRoutines();
     const routinesNow = `Routines set up right now (the truth: anything not listed here does NOT happen on its own, whatever an agent's job text says):\n${rts.length ? rts.map((r) => `- "${r.title}" by ${store.getAgent(r.agentId)?.name || r.agentId}, ${scheduleLabel(r.schedule)}${r.paused ? ' [paused]' : ''}${r.discord ? ', sent as a Discord DM' : ''}`).join('\n') : '(none)'}`;
     return [read('persona.md').replaceAll('{{NAME}}', promptName(a)), SAME_NAME(a), read('main-agents.md').replaceAll('{{VOICES}}', voices),
-      `Chris's helper agents right now:\n${list}`, routinesNow, read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:')) : memoryBlock(a), pub ? '' : teamNews(a), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
+      `Chris's helper agents right now:\n${list}`, routinesNow, read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:')) : memoryBlock(a), pub ? '' : teamNews(a), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
   }
   return [read('agent.md').replaceAll('{{NAME}}', a.name).replaceAll('{{ICON}}', a.icon).replaceAll('{{MAIN}}', promptName(store.getAgent('main'))),
     `Your job:\n${a.job}`, a.sources ? `Your sources / what you work from:\n${a.sources}` : '',
     teammates(a),
-    read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:')) : memoryBlock(a), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
+    read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:')) : memoryBlock(a), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
 }
 
 // The browser speed Chris chose (this overrides anything said about speed earlier in the chat).
+/** What the agents know about the YouTube sign-in in their browser. */
+function youtubeLine() {
+  const y = youtubeState();
+  if (!y) return 'YouTube in your browser: not checked yet. Use youtube_account to see whether you are signed in, and as whom.';
+  const ago = Math.round((Date.now() - y.at) / 60000);
+  const when = ago < 1 ? 'just now' : `${ago} min ago`;
+  return y.signedIn
+    ? `YouTube in your browser: signed in${y.name || y.handle ? ` as ${[y.name, y.handle].filter(Boolean).join(', ')}` : ''} (checked ${when}). Comments and likes there are posted as this account.`
+    : `YouTube in your browser: not signed in (checked ${when}). For anything that needs an account, Chris signs in himself with the 🌐 Browser button.`;
+}
+
 const speedLine = () => getSpeed() === 'careful'
   ? 'Browser speed setting now: CAREFUL. Do one browser step at a time and check the page after each.'
   : 'Browser speed setting now: FAST. Whenever the next steps are clear from the page you see (filling in several boxes, ticking options, typing a search and pressing Enter), do them together in ONE browser_do call instead of separate calls.';

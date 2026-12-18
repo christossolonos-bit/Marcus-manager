@@ -15,7 +15,7 @@ import { requestApproval, decide } from './approvals.js';
 import * as rem from './reminders.js';
 import * as rt from './routines.js';
 import { initTeam, status as teamStatus } from './team.js';
-import { initBrowser, browserAvailable, showWindow, withBrowser, liveFrame, holdBrowser, releaseBrowser, holdState, onHoldChange, remote, getSpeed, setSpeed } from './tools/browser.js';
+import { initBrowser, browserAvailable, showWindow, withBrowser, liveFrame, holdBrowser, releaseBrowser, holdState, onHoldChange, remote, getSpeed, setSpeed, refreshYoutubeSignIn } from './tools/browser.js';
 import { setSeer } from './tools/index.js';
 import { initDiscord, discordEnabled, discordStatus, dmOwner } from './discord.js';
 import { initDiscordVoice, voiceStatus } from './discordVoice.js';
@@ -218,6 +218,10 @@ async function watchEmail() {
   store.addTeamReport({ agentId: mailAgent.id, name: mailAgent.name, icon: mailAgent.icon, kind: 'routine', title: 'email watch', asked: 'new email check', did: `checked ${items.length} new email(s)`, result: list.join('; ').slice(0, 450) });
   speakUp(text);
 }
+// The YouTube sign-in of the agents' browser, checked every 5 minutes while it is open (cookies only, nothing loads)
+setInterval(() => refreshYoutubeSignIn().catch(() => {}), 5 * 60000);
+setTimeout(() => refreshYoutubeSignIn().catch(() => {}), 15000);
+
 const WATCH_MIN = Number(process.env.EMAIL_WATCH_MIN ?? 5);
 if (WATCH_MIN > 0) {
   const tick = () => watchEmail().catch((e) => console.warn('[email-watch]', e.message));

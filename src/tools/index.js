@@ -81,6 +81,7 @@ export const WORK_TOOLS = [
   fn('run_routine_now', 'Run a routine straight away (as a test, or because Chris asks). The result arrives shortly after your reply.', {
     routine: { type: 'string' },
   }, ['routine']),
+  fn('youtube_account', 'Check whether your browser is signed in to YouTube, and as which account and channel (name and @handle). Use it before anything on YouTube that needs an account (commenting, liking, subscribing, his own videos and channel), and when Chris asks if you are signed in. If not signed in, ask Chris to sign in himself with the 🌐 Browser button (he types the password, never you).', {}),
   fn('browser_open', 'Open a website in your own browser window (a real Edge window on Chris\'s screen that he can watch). Use it when a job needs clicking, searching inside a site, filling in a form or a signed-in account. For simply reading a page, read_webpage is quicker. Returns the page text and numbered items you can click or type into.', {
     url: { type: 'string', description: 'The web address, e.g. "bbc.co.uk/weather"' },
     new_tab: { type: 'boolean', description: 'true to open it in a new tab and keep the current one (when Chris says "in a new tab", or he may want to come back to the page that is open)' },
@@ -419,6 +420,14 @@ export async function runWorkTool(agent, name, args, ctx) {
       // after this reply has finished (the agent's chat is busy until then)
       setTimeout(() => rt.runRoutine(r.id, { manual: true }), 1500);
       return { result: `"${r.title}" will run as soon as this reply is finished; its result appears in ${store.getAgent(r.agentId)?.name || 'its agent'}'s chat. Tell Chris that briefly.`, note: `🔁 Running now: ${r.title}` };
+    }
+    case 'youtube_account': {
+      if (!br.browserAvailable()) return { result: 'No browser (Microsoft Edge) was found on this computer.' };
+      const y = await br.withBrowser(() => br.youtubeAccount());
+      const who = [y.name, y.handle].filter(Boolean).join(', ');
+      return y.signedIn
+        ? { result: `Your browser is signed in to YouTube${who ? ` as ${who}` : ' (the account name could not be read, but the sign-in is there)'}. Anything you post or like on YouTube is done as this account.`, note: `▶️ YouTube: signed in${who ? ` as ${who}` : ''}` }
+        : { result: 'Your browser is not signed in to YouTube. Ask Chris to sign in himself: the 🌐 Browser button in the page opens your browser window, where he signs in to YouTube with his password. Then check again.', note: '▶️ YouTube: not signed in' };
     }
     case 'browser_open': case 'browser_look': case 'browser_click': case 'browser_type':
     case 'browser_scroll': case 'browser_back': case 'browser_look_at_screen':

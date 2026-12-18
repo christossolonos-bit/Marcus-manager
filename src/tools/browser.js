@@ -575,6 +575,73 @@ export async function exportCookies(domains, file) {
   return true;
 }
 
+// ---------- the YouTube account (so the agents know who they comment or like as) ----------
+let ytState = null; // { signedIn, name, handle, at }
+/** The last known YouTube sign-in of the agents' browser, or null if never checked. */
+export const youtubeState = () => ytState;
+
+/** Sends one DevTools command over a WebSocket and waits for its answer. */
+function cdpOnce(wsUrl, method, params = {}, ms = 8000) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    const timer = setTimeout(() => { try { ws.close(); } catch {} reject(new Error('The browser did not answer.')); }, ms);
+    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method, params }));
+    ws.onmessage = (m) => { const msg = JSON.parse(m.data); if (msg.id !== 1) return; clearTimeout(timer); try { ws.close(); } catch {} msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result); };
+    ws.onerror = () => { clearTimeout(timer); reject(new Error('Could not reach the browser.')); };
+  });
+}
+
+/**
+ * Checks which YouTube account the agents' browser is signed in to: { signedIn, name, handle }.
+ * Opens the browser if it is closed. The account name is read in a background tab that is closed again,
+ * so the tab Chris may be watching is left alone.
+ */
+export async function youtubeAccount() {
+  if (!await isRunning()) await launch();
+  const signedIn = await youtubeSignedIn();
+  if (!signedIn) { ytState = { signedIn: false, at: Date.now() }; return ytState; }
+  const { webSocketDebuggerUrl } = await debugJson('/json/version');
+  const { targetId } = await cdpOnce(webSocketDebuggerUrl, 'Target.createTarget', { url: 'https://www.youtube.com/account', background: true });
+  let name = '', handle = '';
+  try {
+    for (let i = 0; i < 24 && !handle && !name; i++) {
+      await sleep(500);
+      const t = (await debugJson('/json/list')).find((x) => x.id === targetId);
+      if (!t?.webSocketDebuggerUrl) continue;
+      // YouTube's own account-switcher data (the same the avatar menu uses), else the page text
+      const expr = `(async () => {
+        try {
+          const r = await fetch('/getAccountSwitcherEndpoint', { credentials: 'include' });
+          const j = JSON.parse((await r.text()).replace(/^\)\]\}'\s*/, ''));
+          const s = JSON.stringify(j);
+          const pick = (k) => { const m = s.match(new RegExp('"' + k + '":\\{"simpleText":"([^"]+)"')); return m ? m[1] : ''; };
+          const sel = s.match(/"accountName":\{"simpleText":"([^"]+)"\}[^]*?"channelHandle":\{"simpleText":"([^"]+)"\}[^]*?"isSelected":true/);
+          if (sel) return { name: sel[1], handle: sel[2] };
+          if (pick('accountName')) return { name: pick('accountName'), handle: pick('channelHandle') };
+        } catch (e) {}
+        const text = document.body ? document.body.innerText : '';
+        const h = text.match(/@[A-Za-z0-9._-]{3,}/);
+        return { name: '', handle: h ? h[0] : '' };
+      })()`;
+      const r = await cdpOnce(t.webSocketDebuggerUrl, 'Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }).catch(() => null);
+      name = r?.result?.value?.name || ''; handle = r?.result?.value?.handle || '';
+    }
+  } finally {
+    await cdpOnce(webSocketDebuggerUrl, 'Target.closeTarget', { targetId }).catch(() => {});
+  }
+  ytState = { signedIn: true, name, handle, at: Date.now() };
+  return ytState;
+}
+
+/** A quick check (cookies only) while the browser is open, so a sign-in or sign-out is noticed. */
+export async function refreshYoutubeSignIn() {
+  const now = await youtubeSignedIn().catch(() => null);
+  if (now == null) return ytState;
+  if (now !== !!ytState?.signedIn) ytState = { signedIn: now, at: Date.now() }; // the account changed: name unknown until checked
+  else if (ytState) ytState.at = Date.now();
+  return ytState;
+}
+
 /** Whether a YouTube account is signed in to the agents' browser (needs the browser open). */
 export async function youtubeSignedIn() {
   if (!await isRunning()) return null;

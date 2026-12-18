@@ -66,6 +66,11 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - Local network addresses (localhost, 192.168…) cannot be opened.
 - Settings: `BROWSER_DEBUG_PORT` (default 9333) and `BROWSER_PATH` (to use a different Edge or Chrome).
 
+## YouTube account
+- **Sign-in:** you sign in to YouTube yourself in the agents' browser (🌐 Browser). The agents never type a password.
+- **Knowing who they are:** Marcus and the helpers always know whether the browser is signed in to YouTube. It's checked every 5 minutes while the browser is open, and `youtube_account` reads the account name and @handle in a background tab that closes again.
+- **Commenting on your videos:** "Marcus, comment on my latest video saying …". He checks the sign-in, opens the video, and writes your words or a short comment that fits the video. Pressing the comment button shows you an Allow/Deny card first, so nothing is posted without your OK. That card only appears on the page, so it doesn't work from Discord. He never comments, likes or subscribes unless you ask.
+
 ## Models: sizes, providers and backups
 Free models from **NVIDIA** and **OpenRouter** (`OPENROUTER_API_KEY`) are grouped by size in `src/llm.js`. Each list is tried in order:
 - **Big:** Nemotron Ultra 550B, then Super VL 120B, then Lightning 30B (all NVIDIA); after those the OpenRouter copies (Ultra 550B, GLM 5.3, Lightning) and Qwen4 35B. Used for talking with the main assistant, research, and planning.
