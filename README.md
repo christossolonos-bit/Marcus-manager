@@ -80,6 +80,13 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - **Only reads:** nothing is changed, and it needs no administrator rights. Because of that, the processor's temperature isn't known: Windows only gives it to administrators.
 - **Credit:** the idea comes from [OpenSteward](https://github.com/seed0001/jarvis-fast)'s system monitor.
 
+## Thinking on their own
+- **When:** when nobody has talked to the agents for 15 minutes and none is working, one agent at a time thinks over its recent work. That's at most once an hour (`THINK_EVERY_MIN`, `0` turns it off) and 10 times a day (`THINK_MAX_PER_DAY`). Only agents with something new since they last thought are picked.
+- **What about:** what's unfinished, what they promised, what might help you next, and anything that went wrong. They see their recent chats, the action log and their routines. No tools are used and nothing is changed. The thoughts appear in the 💭 Thoughts box as "thinking on my own".
+- **Bringing it up:** if a thought would really help you, the agent keeps one short point and mentions it once, naturally, the next time you talk to it. Then it's cleared.
+- **Think now:** the button in the Thoughts box lets the agent you're talking to think straight away.
+- **Credit:** the idea comes from [OpenSteward](https://github.com/seed0001/jarvis-fast)'s background thinking.
+
 ## Memory: recall by meaning, and fading
 - **Recall:** "what did we decide about the server?", "what did I say about my laptop last week?". The agents search all their past conversations with you (including chats archived with New chat) and their saved memories by meaning, with `recall`. Only the newest messages are sent with each reply, so this is how they reach further back.
 - **By meaning:** this uses the bge-m3 model on your PC through Ollama. The assistant starts Ollama by itself if it's installed but not running. The meaning vectors are kept in `data/embeddings/`. Without Ollama, the same search matches words. `MEMORY_SEARCH=words` in `.env` forces that.

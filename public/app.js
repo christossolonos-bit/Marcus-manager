@@ -1014,3 +1014,15 @@ const thoughts = (() => {
   fetch('/api/thoughts').then((r) => r.json()).then((d) => { for (const t of (d.thoughts || []).reverse()) add(t, false); }).catch(() => {});
   return { add };
 })();
+
+// "Think now": the agent you're talking to thinks over its recent work (the thought arrives in the box by itself)
+document.getElementById('thinkBtn')?.addEventListener('click', async (e) => {
+  const b = e.currentTarget;
+  b.disabled = true; b.textContent = 'Thinking…';
+  try {
+    const r = await (await fetch(`/api/agents/${current}/think`, { method: 'POST' })).json();
+    if (r.error) throw new Error(r.error);
+    if (!r.text) notify('💭 Nothing to think about', 'There was nothing new to think over.');
+  } catch (err) { notify('💭 Thinking failed', String(err.message || err)); }
+  b.disabled = false; b.textContent = 'Think now';
+});

@@ -47,6 +47,7 @@ const read = (f) => fs.readFileSync(path.join(ROOT, 'src', f), 'utf8');
 
 function memoryBlock(a, pick) {
   const parts = [];
+  if (a.bringUp && Date.now() - Date.parse(a.bringUp.at) < 2 * 86400000) parts.push(`Something you thought about on your own while Chris was away (${day(a.bringUp.at)}): "${a.bringUp.text}". Mention it briefly, once, only if it fits naturally with what he says now; otherwise leave it.`);
   if (a.rules.length) parts.push(`Lasting rules from Chris (always follow these, they override anything else):\n${a.rules.map((r) => `- ${r}${isAskFirstRule(r) ? ' (Enforced automatically: when you use the tool, an approval card asks Chris. So do NOT ask him in words; just use the tool.)' : ''}`).join('\n')}`);
   const mem = pick ? pick.memories : a.memory.slice(-60);
   if (mem.length) parts.push(`What you remember (with the date you saved it; "log" is your own work log; "his words" means Chris said it himself):\n${mem.map((m) => `- [${day(m.at)}, ${m.kind}${m.own ? ', his words' : ''}] ${m.text}`).join('\n')}` +
@@ -524,6 +525,8 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
         usage: usageView(usage),
         reply: reply + (interrupted && reply ? ' …' : ''), shown: routine ? reply : shown.trim(), thoughts: routineThoughts || undefined, notes: notes.length ? notes : undefined, sources: ctx.sources.length ? dedupe(ctx.sources) : undefined, interrupted: interrupted || undefined,
       });
+      // a thought kept to bring up has had its chance once Chris has talked to the agent himself
+      if (agent.bringUp && !from && !routine && !pub && reply) { delete agent.bringUp; store.saveAgent(agentId); }
       // Team news: a helper's own work (not asked by another agent, not a public chat) is reported to the main assistant.
       // chit-chat ("Um", "thanks") with no tools used isn't news
       const trivial = !steps.length && (reply.length < 60 || userText.replace(/^(\[[^\]]*\]\n)+/, '').trim().split(/\s+/).length < 4);
@@ -551,6 +554,46 @@ function think(agent, thought) {
   if (!text) return;
   const t = store.addThought(agent.id, { ...thought, text: text.slice(0, 1500) });
   if (t) thoughtListener?.({ ...t, agentId: agent.id, name: agent.name, icon: agent.icon });
+}
+
+// ---------- thinking on its own (quiet time) ----------
+/**
+ * An agent thinks over its recent work while nobody is talking to it: what is unfinished, what might help Chris,
+ * anything it noticed. The thoughts go to the Thoughts box (never sent); at most one useful point is kept to bring
+ * up the next time Chris talks to it. No tools are used and nothing is changed.
+ * The idea comes from OpenSteward's background thinking (https://github.com/seed0001/jarvis-fast, MIT License).
+ */
+export async function thinkQuietly(agentId) {
+  const agent = store.getAgent(agentId);
+  if (!agent) return null;
+  const tz = cfg.timezone;
+  const when = (iso) => new Date(iso).toLocaleString('en-GB', { timeZone: tz, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const talk = agent.turns.filter((t) => !t.publicChannel && !t.hidden && t.reply).slice(-12)
+    .map((t) => `[${when(t.at)}] ${t.kind === 'routine' ? `(routine "${t.title}")` : `Chris${t.from ? ` (via ${t.from})` : ''}: ${stripLabels(String(t.user || '')).replace(/\s+/g, ' ').slice(0, 300)}`}\n${agent.name}: ${String(t.reply).replace(/\s+/g, ' ').slice(0, 400)}`).join('\n');
+  const earlier = (agent.thoughts || []).slice(-4).map((t) => `- [${when(t.at)}] ${t.text.replace(/\s+/g, ' ').slice(0, 250)}`).join('\n');
+  const rts = listRoutines(agent.main ? null : agent.id).map((r) => `- "${r.title}" ${scheduleLabel(r.schedule)}${r.paused ? ' (paused)' : ''}${r.lastError ? `, last error: ${r.lastError}` : ''}`).join('\n');
+  const messages = [
+    { role: 'system', content: `You are ${promptName(agent)}, one of Chris's AI agents. Your job: ${agent.job}\n` +
+      `Chris isn't talking to you right now. This is your quiet time to think to yourself, in the first person, like private notes. Nothing you write here is sent to him; he can read it in the page's Thoughts box if he wants.\n` +
+      `Think about: what is unfinished or was left open, what you promised, what might help him next, anything that went wrong or that you noticed (a pattern, a risk, a better way). Be concrete and honest; don't invent events. If there is really nothing worth thinking about, say so in one line.\n` +
+      `Don't repeat your earlier thoughts. Plain sentences, no markdown, at most 120 words.\n` +
+      `At the very end, on its own line, write "BRING UP:" and either one short sentence you would like to mention to Chris the next time he talks to you (only if it would genuinely help him), or NONE.\n\n` +
+      `${nowLine()}` },
+    { role: 'user', content: `Your recent conversations with Chris:\n${talk || '(none)'}\n\n${actions.recentFor(agent.id, tz, 8) || 'No actions today.'}\n\n${rts ? `Your routines:\n${rts}\n\n` : ''}${earlier ? `Your earlier thoughts:\n${earlier}\n\n` : ''}Think.` },
+  ];
+  // the big model: it sticks to what really happened (the small one invents "a quiet week"); at most a few times a day
+  const out = await streamChat(messages, { tier: 'big', agentId: agent.id, maxTokens: 500 });
+  const raw = stripLabels(out.text || '').trim();
+  if (process.env.THINK_DEBUG) console.log('[thinking] raw:', raw);
+  if (!raw) return null;
+  const [body, bring = ''] = raw.split(/^\s*\**BRING UP:?\**:?\s*/im);
+  const bringLines = bring.split('\n').map((l) => l.trim()).filter(Boolean);
+  const point = bringLines[0] || '';
+  // the thought itself; if the model wrote it after the BRING UP line instead, take it from there
+  const text = (body.replace(/^\**THOUGHTS?:?\**:?\s*/i, '').trim() || bringLines.slice(1).join('\n')).trim();
+  if (text) think(agent, { title: 'thinking on my own', text });
+  if (point && !/^none\.?$/i.test(point)) { agent.bringUp = { text: point.slice(0, 300), at: new Date().toISOString() }; store.saveAgent(agent.id); }
+  return { text, bringUp: agent.bringUp?.text && !/^none/i.test(point) ? point : null };
 }
 
 /** Message labels the agent sometimes copies from its history ("[On Discord, a DM from …]", "[Routine … is running now …]"). */

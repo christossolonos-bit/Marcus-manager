@@ -9,7 +9,7 @@ import { emailEnabled, newEmails } from './tools/email.js';
 import { initUsage, summary as usageSummary } from './usage.js';
 import { voiceEnabled, voiceList, voiceIdFor, startVoice, stopVoice, serveVoice, voiceStream } from './voice.js';
 import * as store from './agents.js';
-import { initBrain, runTurn, onThought, splitRoutineReply } from './brain.js';
+import { initBrain, runTurn, onThought, splitRoutineReply, thinkQuietly } from './brain.js';
 import { initFiles } from './tools/files.js';
 import { requestApproval, decide } from './approvals.js';
 import * as rem from './reminders.js';
@@ -239,6 +239,33 @@ if (WATCH_MIN > 0) {
 }
 
 onThought((t) => broadcast({ type: 'thought', ...t }));
+
+// ---------- thinking on their own ----------
+// When nobody has talked to the agents for 15 minutes and none is working, one agent at a time thinks over its recent
+// work (THINK_EVERY_MIN, default 60; 0 turns it off; at most THINK_MAX_PER_DAY, default 10). Only agents with
+// something new since they last thought are picked, the one that thought longest ago first.
+const THINK_MIN = Number(process.env.THINK_EVERY_MIN ?? 60);
+const thinkDay = { day: '', n: 0 };
+async function thinkTick() {
+  const today = new Date().toISOString().slice(0, 10);
+  if (thinkDay.day !== today) Object.assign(thinkDay, { day: today, n: 0 });
+  if (thinkDay.n >= Number(process.env.THINK_MAX_PER_DAY ?? 10) || teamStatus().working.length) return;
+  const all = store.listAgents().map((a) => store.getAgent(a.id));
+  const lastTalk = Math.max(0, ...all.flatMap((a) => a.turns.slice(-1).map((t) => Date.parse(t.at))));
+  if (Date.now() - lastTalk < 15 * 60000) return; // Chris (or a routine) is active: not now
+  const lastThought = (a) => Date.parse(a.thoughts?.filter((t) => t.title === 'thinking on my own').at(-1)?.at || 0);
+  const fresh = all.filter((a) => {
+    const newest = a.turns.filter((t) => !t.publicChannel && t.reply).at(-1);
+    return newest && Date.now() - Date.parse(newest.at) < 3 * 86400000 && Date.parse(newest.at) > lastThought(a);
+  }).sort((a, b) => lastThought(a) - lastThought(b));
+  if (!fresh.length) return;
+  thinkDay.n++;
+  try {
+    const r = await thinkQuietly(fresh[0].id);
+    console.log(`[thinking] ${fresh[0].name} thought${r?.bringUp ? ' (and will bring something up)' : ''}`);
+  } catch (e) { console.warn('[thinking]', e.message); }
+}
+if (THINK_MIN > 0) setInterval(() => thinkTick().catch(() => {}), THINK_MIN * 60000);
 
 rt.initRoutines(DATA, cfg.timezone, async (r, { manual }) => {
   const agent = store.getAgent(r.agentId) || store.getAgent('main');
@@ -497,6 +524,9 @@ async function route(req, res) {
     if (method === 'DELETE' && (mm = sub.match(/^\/memory\/(\d+)$/))) return sendJson(res, 200, { ok: store.removeMemory(a.id, Number(mm[1])) });
     if (method === 'POST' && sub === '/clear') { store.clearChat(a.id); return sendJson(res, 200, { ok: true }); }
     if (method === 'POST' && sub === '/archive') { store.archiveAgent(a.id); return sendJson(res, 200, { ok: true }); }
+    if (method === 'POST' && sub === '/think') { // think now (the 💭 button), instead of waiting for quiet time
+      try { return sendJson(res, 200, (await thinkQuietly(a.id)) || { text: '' }); } catch (e) { return sendJson(res, 500, { error: e.message }); }
+    }
   }
 
   if (method === 'GET') return serveStatic(req, res);
