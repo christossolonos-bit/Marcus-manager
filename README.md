@@ -73,6 +73,12 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - **App routines:** "save that as go live" keeps the last steps (from the last 15 minutes), and "do go live" runs them again. They're saved in `data/app-routines/`.
 - **Credit:** adapted from [OpenSteward](https://github.com/seed0001/jarvis-fast) (MIT License, © 2026 seed0001 and the OpenSteward contributors): `src/tools/app-buttons.ps1` and `src/tools/apps.js`.
 
+## The HUD wallpaper
+- **When Marcus starts,** your desktop becomes a holographic "systems online" screen, an original design: a glowing core with turning rings, the main agent's name, a System panel (processor, graphics card, memory, drive C:) and an Agents panel (ready or working). Every desktop icon gets a glowing frame behind it, lined up with where the icon sits. The icons stay real and clickable.
+- **Live:** it's redrawn every 5 minutes with fresh readings and icon positions (`WALLPAPER_EVERY_MIN`, `0` draws it once). `WALLPAPER_COLOUR=#ff3355` changes the colour, and `WALLPAPER=off` turns it off.
+- **Your own wallpaper comes back** when Marcus stops, however he stops. A small watcher waits for the server to end, even when it's closed by force. A copy of your own wallpaper is kept in `data/wallpaper/` until then.
+- **Icon positions** are asked from Explorer itself, the same way desktop organisers do it. Nothing is moved.
+
 ## Looking at your screen
 - **As text, with numbers:** "look at my screen" reads it the way a web page is read, with no picture and nothing sent to a vision model. The agent gets the open apps, the text the app in front shows, and its numbered buttons. Then you can say "press 12" or "press Share Your Screen".
 - **The neon glow:** while an agent is looking at your screen or working an app's buttons, a soft cyan light glows around the edges of every monitor. It's click-through, never takes the focus, and is left out of screenshots and screen shares. `SCREEN_GLOW=off` turns it off, and `SCREEN_GLOW_COLOUR=#ff00ff` changes the colour.

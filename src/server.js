@@ -18,7 +18,8 @@ import { initTeam, status as teamStatus } from './team.js';
 import { initBrowser, browserAvailable, showWindow, withBrowser, liveFrame, holdBrowser, releaseBrowser, holdState, onHoldChange, remote, getSpeed, setSpeed, refreshYoutubeSignIn } from './tools/browser.js';
 import { setSeer } from './tools/index.js';
 import { initApps } from './tools/apps.js';
-import { initPc } from './tools/pc.js';
+import { initPc, readings } from './tools/pc.js';
+import { startWallpaper } from './tools/wallpaper.js';
 import { initActions } from './actions.js';
 import { initMemory, warmUp } from './memory.js';
 import { initDiscord, discordEnabled, discordStatus, dmOwner, initGuests } from './discord.js';
@@ -589,6 +590,19 @@ async function discordReply({ text, pictures = [], owner, dm, who, channel, call
 
 server.listen(cfg.port, '127.0.0.1', () => {
   console.log(`${cfg.name} is live on http://localhost:${cfg.port}`);
+  // the HUD wallpaper (Chris's own comes back when the server stops)
+  startWallpaper(DATA, async () => {
+    const r = await readings('gpu,cpu,memory,drives').catch(() => ({}));
+    const g = r.gpu?.[0] || {};
+    const c = (r.drives || []).find((d) => /^C/i.test(d.drive)) || r.drives?.[0];
+    const working = new Set(teamStatus().working);
+    const main = store.getAgent('main');
+    return {
+      title: main?.name || cfg.name,
+      agents: store.listAgents().map((a) => ({ name: a.name, status: working.has(a.id) ? 'working' : 'ready' })),
+      pc: { cpu: r.cpu?.loadPct ?? null, gpuC: g.tempC ?? null, gpuLoad: g.loadPct ?? null, memPct: r.memory?.usedPct ?? null, drive: c?.drive, driveFreeGB: c?.freeGB, driveFreePct: c?.freePct },
+    };
+  }, cfg.timezone).then((on) => on && console.log('  wallpaper: the HUD is up (yours comes back when I stop)')).catch((e) => console.warn('[wallpaper]', e.message));
   const t = tiers();
   console.log(`  big:    ${t.big.map(shortName).join(' → ')}\n  small:  ${t.small.map(shortName).join(' → ')}\n  vision: ${t.vision.map(shortName).join(' → ')}`);
   console.log(`  voice:  ${voiceEnabled() ? `Fish Audio ${process.env.FISH_TTS_MODEL || 's2.1-pro-free'}, voices: ${voiceList().map((v) => v.name).join(', ')}` : 'off (no FISH_API_KEY)'}`);
