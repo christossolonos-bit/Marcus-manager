@@ -148,6 +148,15 @@ export function addTeamReport(report) {
   save(main);
 }
 
+/** An agent's own thoughts (notes it wrote beside a routine's message): shown in the page's Thoughts box, never sent. */
+export function addThought(id, thought) {
+  const a = cache.get(id);
+  if (!a) return null;
+  const t = { at: new Date().toISOString(), ...thought };
+  a.thoughts = [...(a.thoughts || []), t].slice(-20); save(a);
+  return t;
+}
+
 export function addTurn(id, turn) {
   const a = cache.get(id);
   if (!a) return;

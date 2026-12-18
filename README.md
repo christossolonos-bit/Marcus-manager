@@ -92,6 +92,8 @@ Agents can do jobs by themselves on a schedule. Ask in chat, for example "every 
 - **Schedules:** every day, weekdays, chosen days of the week, a day of the month, every N minutes (at least 15), or once.
 - **When one runs,** the agent does the task with its tools. The result appears in its chat, is spoken in its voice (one Fish request) and shows a Windows notification.
 - **"Only tell me if…" routines** stay silent when there's nothing new.
+- **Only the message is sent:** a routine's reply is exactly what you get (the fact, the news), with no talk about the routine itself. During a run an agent can't send its own DMs or set up routines, and it's told what earlier runs already sent, so it doesn't repeat itself. A reply that only talks about the routine is held back and never sent. Routines that send you a message use the big model.
+- **Thoughts box:** under Vision, the 💭 Thoughts box shows each agent's notes to itself (what it chose and why) and what the agents say to each other, each with its icon and name, live. None of it is sent to you.
 - **Browser:** a routine uses the browser only if your request asked for research or a website.
 - **Approvals:** nobody is there to approve during a run, so steps that need your OK (deleting, submitting, sending) are skipped, and the result says so.
 - **Quiet hours** (`QUIET_HOURS`, default `23:00-07:00`): results are shown but not spoken.

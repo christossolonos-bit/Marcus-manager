@@ -955,6 +955,7 @@ function listenForEvents() {
     if (ev.type === 'reminder') showReminder(ev);
     if (ev.type === 'speakup') showSpeakup(ev);
     if (ev.type === 'routine') showRoutine(ev);
+    if (ev.type === 'thought') thoughts.add(ev, true);
     if (ev.type === 'team') showTeam(ev);
     if (ev.type === 'browser-hold') liveView.setHold(ev);
     if (ev.type === 'settings' && ev.browserSpeed) $('speedPick').value = ev.browserSpeed;
@@ -991,3 +992,25 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   $('menuBtn').onclick = (e) => { e.stopPropagation(); header.classList.toggle('menu-open'); };
   document.addEventListener('click', (e) => { if (!e.target.closest('.head-actions')) header.classList.remove('menu-open'); else if (e.target.closest('button')) header.classList.remove('menu-open'); });
 }
+
+// ---------- Thoughts box (under Vision): the agents' own notes and what they say to each other ----------
+const thoughts = (() => {
+  const list = document.getElementById('thoughtList');
+  const when = (at) => new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls, textContent: text });
+  function add(t, fresh) {
+    if (!list || !t?.text) return;
+    if (!list.querySelector('.thought')) list.textContent = '';
+    const box = el('div', `thought${t.held ? ' held' : ''}${fresh ? ' fresh' : ''}`);
+    const who = el('div', 'thought-who');
+    who.append(el('span', '', t.icon || '🤖'), el('b', '', t.name || 'Agent'));
+    if (t.to) who.append(el('span', 'to', `→ ${t.to}`));
+    else if (t.title) who.append(el('span', 'to', `· ${t.title}${t.held ? ' (not sent)' : ''}`));
+    who.append(el('span', 'when', when(t.at)));
+    box.append(who, el('div', 'thought-text', t.text));
+    list.prepend(box);
+    while (list.children.length > 30) list.lastChild.remove();
+  }
+  fetch('/api/thoughts').then((r) => r.json()).then((d) => { for (const t of (d.thoughts || []).reverse()) add(t, false); }).catch(() => {});
+  return { add };
+})();

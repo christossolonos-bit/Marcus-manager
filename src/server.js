@@ -9,7 +9,7 @@ import { emailEnabled, newEmails } from './tools/email.js';
 import { initUsage, summary as usageSummary } from './usage.js';
 import { voiceEnabled, voiceList, voiceIdFor, startVoice, stopVoice, serveVoice, voiceStream } from './voice.js';
 import * as store from './agents.js';
-import { initBrain, runTurn } from './brain.js';
+import { initBrain, runTurn, onThought, splitRoutineReply } from './brain.js';
 import { initFiles } from './tools/files.js';
 import { requestApproval, decide } from './approvals.js';
 import * as rem from './reminders.js';
@@ -224,23 +224,37 @@ if (WATCH_MIN > 0) {
   setTimeout(tick, 20000); setInterval(tick, WATCH_MIN * 60000);
 }
 
+onThought((t) => broadcast({ type: 'thought', ...t }));
+
 rt.initRoutines(DATA, cfg.timezone, async (r, { manual }) => {
   const agent = store.getAgent(r.agentId) || store.getAgent('main');
   const release = await takeTurn(agent.id);
   try {
+    // what earlier runs of this routine sent (so "no repeats" works), newest last
+    const sentBefore = agent.turns.filter((t) => t.kind === 'routine' && t.routineId === r.id && !t.hidden)
+      .map((t) => splitRoutineReply(String(t.reply || '').replace(/\s*\[(On Discord|Discord message from)[^\]\n]*\]\s*/gi, ' ')).message.replace(/\s+/g, ' ').slice(0, 160))
+      .filter(Boolean).slice(-15);
     const prompt = `[Routine "${r.title}" is running now (${rt.scheduleLabel(r.schedule)}${manual ? ', started by hand' : ''}). Chris set this up; he may not be watching, and nobody can answer questions or approve anything during this run.]\n` +
       `Task: ${r.task}\n` +
+      (sentBefore.length ? `Messages you already sent Chris in earlier runs (say something different this time):\n${sentBefore.map((m) => `- ${m}`).join('\n')}\n` : '') +
       (r.onlyIfNew ? `Only tell Chris if there is something new or worth knowing${r.lastResult ? `. Last time you told him: "${r.lastResult.slice(0, 300)}"` : ''}. If there is nothing worth telling him, reply with exactly NOTHING_NEW and nothing else.\n` : '') +
-      `Write the result as you would say it to him, because it will be read aloud: clear, short paragraphs of plain sentences. No markdown, no bold, no bullet lists, no headings, and no questions back.`;
+      `Your reply is sent to Chris exactly as you write it${r.discord ? ' (as a Discord DM)' : ''} and read aloud, so write only the message itself: for example the fact, the news or the answer, nothing else. ` +
+      `Don't mention the routine, the schedule, sending, or what you'll do next time; the system already delivers it. Don't greet him with "Here's today's…". ` +
+      `If you want to note anything for yourself (what you chose and why, what to avoid next time), write it at the very end after a line saying THOUGHTS: — that part is never sent; Chris can read it in the page. ` +
+      `Write the message as you would say it: clear, short paragraphs of plain sentences. No markdown, no bold, no bullet lists, no headings, and no questions back.`;
     store.logActivity(agent.id, 'routine', `Routine started: ${r.title}`);
     const notes = [], sources = [];
-    const { text, usage } = await runTurn(agent.id, prompt, {
+    const { text, thoughts, usage } = await runTurn(agent.id, prompt, {
       routine: { id: r.id, title: r.title }, browserAllowed: r.browser,
       // "only tell me if…" checks are simple: the small, fast model is enough
-      tier: r.onlyIfNew ? 'small' : undefined,
+      tier: r.onlyIfNew ? 'small' : 'big', // a message Chris gets (a fact, a summary): the big model follows "no repeats" better
       approve: async () => 'away',
       onEvent: (ev) => { if (ev.type === 'note') notes.push(ev.text); if (ev.type === 'sources') sources.push(...ev.items); },
     });
+    if (!text) { // only thoughts about the routine, no message: nothing is sent
+      store.logActivity(agent.id, 'routine', `Routine ran, but gave no message to send (only thoughts): ${r.title}`);
+      return { text: thoughts || '', quiet: true };
+    }
     const quiet = /^NOTHING_NEW\W*$/i.test(text.trim());
     store.logActivity(agent.id, 'routine', quiet ? `Routine ran, nothing new: ${r.title}` : `Routine finished: ${r.title}`);
     if (quiet || !text) return { text, quiet: true };
@@ -398,6 +412,10 @@ async function route(req, res) {
       res.writeHead(200, { 'Content-Type': 'application/manifest+json', 'Cache-Control': 'no-cache' });
       return res.end(JSON.stringify(man));
     } catch { /* fall through to the static file */ }
+  }
+  if (method === 'GET' && pathname === '/api/thoughts') { // the agents' latest thoughts, newest first
+    const all = store.listAgents().flatMap((a) => (store.getAgent(a.id)?.thoughts || []).map((t) => ({ ...t, agentId: a.id, name: a.name, icon: a.icon })));
+    return sendJson(res, 200, { thoughts: all.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 15) });
   }
   if (method === 'GET' && pathname === '/api/config') {
     const t = tiers();

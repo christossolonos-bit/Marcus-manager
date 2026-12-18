@@ -240,6 +240,7 @@ async function runTool(agent, call, ctx) {
         if (ctx.chain.length >= MAX_CHAIN) return { result: `This job already passes through ${MAX_CHAIN} agents, the most allowed. Do this part yourself, or answer with what you have.` };
         if (ctx.job.requests >= ctx.job.max) return { result: 'The request limit for this job is reached, so no more agents can be asked. Answer with what you have.' };
         ctx.onEvent?.({ type: 'asking', id: target.id, name: target.name, icon: target.icon, message: args.message, from: agent.main ? undefined : `${agent.icon} ${agent.name}` });
+        think(agent, { to: `${target.icon} ${target.name}`, text: String(args.message || '') }); // agents talking to each other show in the Thoughts box
         // While the other agent works, this one only waits, so it gives its working place back.
         const out = await ctx.place.pause(() => runTurn(target.id, String(args.message || ''), {
           signal: ctx.signal, from: promptName(agent), approve: ctx.approve, browserAllowed: ctx.browser, parentUsage: ctx.usage,
@@ -251,6 +252,7 @@ async function runTool(agent, call, ctx) {
           },
         }));
         ctx.onEvent?.({ type: 'answered', id: target.id, name: target.name, icon: target.icon, text: out.text });
+        think(target, { to: `${agent.icon} ${agent.name}`, text: out.text || '(no answer)' });
         return { result: `${target.name} answered: ${out.text || '(no answer)'}` };
       }
       default:
@@ -287,6 +289,13 @@ function historyMessages(a, pub) {
     if (t.kind === 'reminder') { out.push({ role: 'assistant', content: `(Reminder you gave Chris at ${day(t.at)}: ${t.reply})` }); return; }
     if (t.kind === 'speakup') { out.push({ role: 'assistant', content: `(You told Chris on your own, ${day(t.at)}: ${t.reply})` }); return; }
     if (t.hidden) return; // a routine run with nothing new
+    // An earlier routine run: only the message Chris got (old replies that just talked about the routine are left out,
+    // so the agent doesn't copy them).
+    if (t.kind === 'routine') {
+      const sent = splitRoutineReply(stripLabels(t.reply || '')).message;
+      if (sent) out.push({ role: 'assistant', content: `(Routine "${t.title}", ${day(t.at)}: you sent Chris this message: ${sent})` });
+      return;
+    }
     // A call's transcript only matters for the moment she answered; older ones are left out.
     const user = old ? String(t.user).replace(/^\[People in the call now[^\]]*\]\n/, '') : t.user;
     out.push({ role: 'user', content: t.from ? `[Message from ${t.from}, on Chris's behalf]\n${user}` : user });
@@ -324,7 +333,10 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
   // pub: someone other than Chris (Discord). In a voice call they can only have music played;
   // in a text channel they get web search and reading pages.
   const pubCall = !!pub && String(pub.channel || '').startsWith('voice:');
-  const tools = pubCall ? music
+  // A routine's reply is itself the message Chris gets, so during a run it can't DM him separately or set up routines.
+  const ROUTINE_ONLY_OFF = new Set(['discord_dm', 'create_routine', 'change_routine', 'delete_routine', 'run_routine_now', 'list_routines']);
+  const tools = routine ? (browser ? withTeam : withTeam.filter((t) => !t.function.name.startsWith('browser_'))).filter((t) => !ROUTINE_ONLY_OFF.has(t.function.name))
+    : pubCall ? music
     : pub ? WORK_TOOLS.filter((t) => ['web_search', 'read_webpage'].includes(t.function.name))
     : browser ? withTeam.filter((t) => !(t.function.name === 'browser_do' && getSpeed() === 'careful'))
     : withTeam.filter((t) => !t.function.name.startsWith('browser_'));
@@ -343,7 +355,7 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
   const steps = [], notes = [];
-  let shown = '', lastText = '', interrupted = false;
+  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false;
 
   try {
     // Take turns: at most 3 agents work at once.
@@ -390,6 +402,14 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
           if (text && !/\s$/.test(shown)) { shown += '\n\n'; onDelta?.('\n\n'); }
           continue;
         }
+        // A routine that wrote only about the routine ("Done, I've sent it…") gets one more go at the message itself.
+        if (routine && !routineNudged && !overLimit && round < MAX_ROUNDS - 1 && !signal?.aborted && !splitRoutineReply(stripLabels(text)).message) {
+          routineNudged = true;
+          const step = { role: 'assistant', content: text || '' };
+          const nudge = { role: 'user', content: '[That was only about the routine, so nothing can be sent. Reply now with just the message itself (for example the fact), as Chris should receive it. Nothing about routines, schedules or sending.]' };
+          messages.push(step, nudge); steps.push(step, nudge);
+          continue;
+        }
         if (steer) steer.closed = true;
         break;
       }
@@ -424,7 +444,14 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
   } finally {
     if (steer) steer.closed = true;
     await ctx.place?.done();
-    const reply = (steps.length ? lastText : shown).trim();
+    let reply = stripLabels((steps.length ? lastText : shown).trim());
+    // A routine: the message for Chris and the agent's own thoughts are kept apart (thoughts are never sent).
+    if (routine && reply) {
+      const split = splitRoutineReply(reply);
+      reply = routineMessage = split.message;
+      routineThoughts = split.thoughts;
+      if (routineThoughts) think(agent, { title: routine.title, text: routineThoughts, held: !reply || undefined });
+    }
     if (shown.trim() || steps.length) {
       const quiet = !!routine && /^NOTHING_NEW\W*$/i.test(reply);
       store.addTurn(agentId, {
@@ -432,7 +459,7 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
         at: new Date().toISOString(), user: userContent, from, image: image || undefined, source, steps,
         publicChannel: pub?.channel, publicWho: pub?.who,
         usage: usageView(usage),
-        reply: reply + (interrupted && reply ? ' …' : ''), shown: shown.trim(), notes: notes.length ? notes : undefined, sources: ctx.sources.length ? dedupe(ctx.sources) : undefined, interrupted: interrupted || undefined,
+        reply: reply + (interrupted && reply ? ' …' : ''), shown: routine ? reply : shown.trim(), thoughts: routineThoughts || undefined, notes: notes.length ? notes : undefined, sources: ctx.sources.length ? dedupe(ctx.sources) : undefined, interrupted: interrupted || undefined,
       });
       // Team news: a helper's own work (not asked by another agent, not a public chat) is reported to the main assistant.
       // chit-chat ("Um", "thanks") with no tools used isn't news
@@ -444,7 +471,47 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
       }
     }
   }
-  return { text: shown.trim(), interrupted, usage: usageView(usage) };
+  // a routine's text is only its message (empty when it only had thoughts about the routine itself)
+  return { text: routine ? routineMessage : shown.trim(), thoughts: routineThoughts, interrupted, usage: usageView(usage) };
+}
+
+// ---------- thoughts (the page's Thoughts box) ----------
+let thoughtListener = null;
+/** The server passes a function that shows new thoughts in open pages. */
+export function onThought(fn) { thoughtListener = fn; }
+/** Saves one of an agent's thoughts (never sent to Chris) and shows it live: { text, to?, title?, held? }. */
+function think(agent, thought) {
+  const text = String(thought.text || '').replace(/\s+\n/g, '\n').trim();
+  if (!text) return;
+  const t = store.addThought(agent.id, { ...thought, text: text.slice(0, 1500) });
+  if (t) thoughtListener?.({ ...t, agentId: agent.id, name: agent.name, icon: agent.icon });
+}
+
+/** Message labels the agent sometimes copies from its history ("[On Discord, a DM from …]", "[Routine … is running now …]"). */
+function stripLabels(text) {
+  return String(text || '')
+    .replace(/^\s*\[Routine "[^"]*" is running now[^\]]*\]\s*/i, '')
+    .replace(/\s*\[(On Discord|Discord message from|In a Discord voice call|Message from \w+, on Chris's behalf)[^\]\n]*\]\s*/gi, '\n\n')
+    .trim();
+}
+
+/**
+ * Splits a routine's reply into the message for Chris and the agent's own thoughts.
+ * Thoughts are anything after a "THOUGHTS:" line, plus the whole reply when it only talks about the
+ * routine itself ("Done! I've sent today's fact…", "The routine will run at 10:00…") instead of being the message.
+ */
+export function splitRoutineReply(text) {
+  const [msg, ...rest] = String(text || '').split(/^[ \t]*[-*_#]*[ \t]*(?:THOUGHTS?|Thoughts?:)[ \t]*[:\-–—]*[-*_]*[ \t]*/m);
+  let message = msg.replace(/^(here'?s|here is) (today'?s|your|the) [^\n:]{0,40}:\s*/i, '').trim();
+  let thoughts = rest.join('\n').trim();
+  const aboutRoutine = /\b(routines?|i'?ll (keep|rotate|make sure|handle|track|avoid)|i will (keep|rotate|make sure|track)|no repeats|as requested|each (fact|message|one) will|next (fact|run|time)|today'?s fact|the schedule|scheduled|automatically|each day at|every day at|i'?ve sent|i have sent|i'?ll send|i will send|has been sent|sent (it|today'?s|the fact)|set up|is there anything else|just say the word|if you'?d like)\b/i;
+  const paras = message.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const kept = paras.filter((p) => !aboutRoutine.test(p));
+  if (kept.length < paras.length) {
+    thoughts = [...paras.filter((p) => aboutRoutine.test(p)), thoughts].filter(Boolean).join('\n\n');
+    message = kept.join('\n\n');
+  }
+  return { message, thoughts };
 }
 
 // ---------- usage per reply ----------
