@@ -66,6 +66,13 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - Local network addresses (localhost, 192.168…) cannot be opened.
 - Settings: `BROWSER_DEBUG_PORT` (default 9333) and `BROWSER_PATH` (to use a different Edge or Chrome).
 
+## Apps on your PC (app buttons)
+- **What it does:** Marcus and the helpers can open programs on your PC and press their buttons by name or number: "open Discord", "share my screen", "choose screen 1", "go live", "mute", "open Spotify and press play". It works like the numbered items on a web page. Windows' list of buttons for screen readers (UI Automation) is read, and the button is pressed with Windows' own action. There's no mouse, no keyboard, no screenshots and nothing on the graphics card.
+- **Reading:** they can read the text an app shows (a calculator's display, labels, messages).
+- **Asking first:** pressing anything that sends, posts, calls, joins, goes live, shares the screen, deletes, closes or signs out shows you an Allow/Deny card every time. Password boxes are never filled.
+- **App routines:** "save that as go live" keeps the last steps (from the last 15 minutes), and "do go live" runs them again. They're saved in `data/app-routines/`.
+- **Credit:** adapted from [OpenSteward](https://github.com/seed0001/jarvis-fast) (MIT License, © 2026 seed0001 and the OpenSteward contributors): `src/tools/app-buttons.ps1` and `src/tools/apps.js`.
+
 ## YouTube account
 - **Sign-in:** you sign in to YouTube yourself in the agents' browser (🌐 Browser). The agents never type a password.
 - **Knowing who they are:** Marcus and the helpers always know whether the browser is signed in to YouTube. It's checked every 5 minutes while the browser is open, and `youtube_account` reads the account name and @handle in a background tab that closes again.

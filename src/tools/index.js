@@ -5,6 +5,7 @@ import { webSearch, readPage } from './web.js';
 import * as files from './files.js';
 import * as rem from '../reminders.js';
 import * as br from './browser.js';
+import * as apps from './apps.js';
 import * as rt from '../routines.js';
 import { emailEnabled, findEmails, readEmail, emailWhen, saveDraft } from './email.js';
 import { dmOwner, discordStatus } from '../discord.js';
@@ -81,6 +82,18 @@ export const WORK_TOOLS = [
   fn('run_routine_now', 'Run a routine straight away (as a test, or because Chris asks). The result arrives shortly after your reply.', {
     routine: { type: 'string' },
   }, ['routine']),
+  fn('app', 'Work the apps on Chris\'s PC (Discord, Spotify, OBS, Settings, File Explorer, any program) by their buttons, like numbered items on a web page, without the mouse, keyboard or screenshots. Use it when Chris names an app and something to do in it: "open Discord" (open), "share my screen" / "open stream" (press "Share Your Screen"), "choose screen 1", "go live", "mute", "open the general channel". ' +
+    'windows: the open apps. read: the text an app shows (its display, labels, messages). open: start an app (its Start-menu name, a program, file or link) and list its buttons. buttons: the numbered list of what can be pressed in an app (app: its program or a word of its window title; find: words to narrow it). press: press, select, toggle or open one (app; target: the number from the last list, or the button\'s name or Chris\'s words for it); when it answers with choices, pick the one that fits his words and press again with the number, or ask him. fill: put text in a box (app; target; text); never a password box. ' +
+    'save: keep what was opened and pressed in the last 15 minutes as an app routine (name; steps: only the last N), e.g. "save that as go live". run: do a saved app routine (name). routines: list them. delete: remove one (name). ' +
+    'Pressing something that sends, posts, calls, goes live, deletes or closes asks Chris on a card first. Your own browser window is better for websites: use the browser tools there.', {
+    action: { type: 'string', enum: ['windows', 'open', 'buttons', 'read', 'press', 'fill', 'save', 'run', 'routines', 'delete'] },
+    app: { type: 'string', description: 'open: its Start-menu name, program, file or link; others: its program (discord, spotify) or a word of its window title' },
+    target: { type: 'string', description: 'press/fill: the number from the list, or the button\'s name (or Chris\'s words for it)' },
+    text: { type: 'string', description: 'fill: the text to put in the box' },
+    find: { type: 'string', description: 'buttons: only those whose name has these words' },
+    name: { type: 'string', description: 'save/run/delete: the app routine\'s name' },
+    steps: { type: 'number', description: 'save: only the last N steps' },
+  }, ['action']),
   fn('youtube_account', 'Check whether your browser is signed in to YouTube, and as which account and channel (name and @handle). Use it before anything on YouTube that needs an account (commenting, liking, subscribing, his own videos and channel), and when Chris asks if you are signed in. If not signed in, ask Chris to sign in himself with the 🌐 Browser button (he types the password, never you).', {}),
   fn('browser_open', 'Open a website in your own browser window (a real Edge window on Chris\'s screen that he can watch). Use it when a job needs clicking, searching inside a site, filling in a form or a signed-in account. For simply reading a page, read_webpage is quicker. Returns the page text and numbered items you can click or type into.', {
     url: { type: 'string', description: 'The web address, e.g. "bbc.co.uk/weather"' },
@@ -199,6 +212,7 @@ const CATEGORY_WORDS = {
   files: /\b(file|files|document|note|notes|folder|save|write|delete)/i,
   reminders: /\b(remind|reminder|alarm)/i,
   browser: /\b(browser|website|site|click|form|sign(ing)? in|log(ging)? in|account|order|buy|send)/i,
+  apps: /\b(apps?|programs?|desktop|buttons?|discord|spotify|obs)\b/i,
   all: /\b(anything|everything|any action|all actions|any tool)/i,
 };
 const ASK_FIRST = /\b(ask|check with|confirm with)\b[^.]*\b(first|before)\b|\bbefore\b[^.]*\b(ask|check with|confirm)\b|\bwithout asking\b/i;
@@ -241,7 +255,7 @@ const scheduleArgs = (a) => ({ repeat: a.repeat, time: a.time, days: a.days, day
 
 const refused = (summary, ctx) => ctx?.away
   ? { result: `Chris isn't here to approve this (it is a scheduled routine), so it was skipped: ${summary}. Say in your result that this step is waiting for his OK, and that he can ask you to do it when he's back.`, note: `⏸ Skipped (needs Chris): ${summary}` }
-  : { result: `Chris did not approve this (${summary}). Don't do it; tell him briefly and offer another way if there is one.`, note: `🚫 Not allowed: ${summary}` };
+  : { result: `NOT DONE: Chris pressed Deny on the card for "${summary}", so it did not happen and nothing changed. Don't do it another way. Tell him plainly that you didn't do it (never say it was done), and offer another way if there is one.`, note: `🚫 Not allowed: ${summary}` };
 
 // ---------- runner ----------
 export async function runWorkTool(agent, name, args, ctx) {
@@ -421,6 +435,7 @@ export async function runWorkTool(agent, name, args, ctx) {
       setTimeout(() => rt.runRoutine(r.id, { manual: true }), 1500);
       return { result: `"${r.title}" will run as soon as this reply is finished; its result appears in ${store.getAgent(r.agentId)?.name || 'its agent'}'s chat. Tell Chris that briefly.`, note: `🔁 Running now: ${r.title}` };
     }
+    case 'app': return runAppTool(agent, args, ctx, log);
     case 'youtube_account': {
       if (!br.browserAvailable()) return { result: 'No browser (Microsoft Edge) was found on this computer.' };
       const y = await br.withBrowser(() => br.youtubeAccount());
@@ -519,6 +534,64 @@ async function waitForPage(agent, args, ctx, log) {
   const p = await br.withBrowser(() => br.look());
   log(`Watch done: ${happened} on ${p.url}`, 'browser');
   return { result: pageResult(p, `It happened: ${happened}. The page now:\n\n`), note: `🔔 ${happened[0].toUpperCase()}${happened.slice(1)}` };
+}
+
+// Pressing these in an app does something others see, or that can't be taken back.
+const APP_RISKY = /\b(go live|stream|share (your |my |the )?screen|start (a )?call|call|join|disconnect|hang up|leave|end|close|quit|exit|uninstall|install|update|restart|shut ?down|sign out|log ?out|erase|reset|format|empty|clear)\b/i;
+
+async function runAppTool(agent, args, ctx, log) {
+  const a = args || {};
+  const action = String(a.action || '');
+  const ask = (summary, risky, detail = '') => permit(ctx, agent, { key: risky ? 'apps:risky' : 'apps', category: 'apps', risky, canAlways: !risky, summary, detail });
+  try {
+    switch (action) {
+      case 'windows': return { result: await apps.windowList() };
+      case 'read': return { result: await apps.readApp(a.app), note: `🪟 Read ${String(a.app || 'the top app')}` };
+      case 'buttons': {
+        const out = await apps.buttonsOf(a.app, a.find, 150);
+        return { result: out, note: `🪟 Looked at ${String(a.app || 'the top app')}'s buttons` };
+      }
+      case 'open': {
+        if (!a.app) return { result: 'Error: open needs app (its Start-menu name, a program, file or link).' };
+        const summary = `Open ${a.app} on your PC`;
+        if (!await ask(summary, false)) return refused(summary, ctx);
+        const out = await apps.openApp(String(a.app));
+        log(`Opened app: ${a.app}`, 'app');
+        return { result: out, note: `🪟 Opened ${a.app}` };
+      }
+      case 'press': case 'fill': {
+        if (!a.target && a.target !== 0) return { result: `Error: ${action} needs target (a number from the list, or the button's name).` };
+        if (action === 'fill' && a.text === undefined) return { result: 'Error: fill needs text.' };
+        const found = await apps.findButton(a.app, String(a.target));
+        if (!found.pick) return { result: found.text };
+        const b = found.pick, where = apps.appName(found.win);
+        if (action === 'fill' && (b.secret || SECRET_FIELD.test(b.name || ''))) return { result: `"${b.name}" in ${where} is a password or secret box. Never fill it: tell Chris to type it himself.` };
+        const risky = action === 'fill' ? false : RISKY_WORDS.test(b.name || '') || APP_RISKY.test(b.name || '');
+        const summary = action === 'fill' ? `Type "${String(a.text).slice(0, 60)}" into "${b.name || 'a box'}" in ${where}` : `Press "${b.name || `button ${found.n}`}" in ${where}`;
+        if (!await ask(summary, risky)) return refused(summary, ctx);
+        const out = await apps.pressFound(found, action === 'fill' ? String(a.text) : undefined);
+        log(out, 'app');
+        return { result: `${out} List the buttons again to see what changed.`, note: `🪟 ${out.replace(/\.$/, '')}` };
+      }
+      case 'save': return { result: apps.saveAppRoutine(a.name, a.steps), note: a.name ? `💾 Saved app routine: ${a.name}` : undefined };
+      case 'routines': {
+        const list = apps.appRoutines();
+        return { result: list.length ? `App routines:\n${list.map((r) => `${r.name}: ${r.steps.map(apps.stepText).join(' -> ')}`).join('\n')}` : 'No app routines saved yet.' };
+      }
+      case 'run': {
+        const r = apps.findAppRoutine(a.name);
+        if (!r) return { result: `No app routine "${a.name}". Saved: ${apps.appRoutines().map((x) => x.name).join(', ') || 'none'}.` };
+        const risky = r.steps.some((s) => s.op === 'press' && (RISKY_WORDS.test(s.name || '') || APP_RISKY.test(s.name || '')));
+        const summary = `Run the app routine "${r.name}"`;
+        if (!await ask(summary, risky, r.steps.map((s, i) => `${i + 1}. ${apps.stepText(s)}`).join('\n'))) return refused(summary, ctx);
+        const out = await apps.runAppRoutine(r);
+        log(out.split('\n')[0], 'app');
+        return { result: out, note: `▶️ ${out.split('\n')[0]}` };
+      }
+      case 'delete': return { result: apps.deleteAppRoutine(a.name), note: `🗑️ App routine: ${a.name}` };
+      default: return { result: 'Error: action is windows, open, buttons, press, fill, save, run, routines or delete.' };
+    }
+  } catch (e) { return { result: `Error: ${e.message}`, note: `⚠️ app: ${e.message.slice(0, 80)}` }; }
 }
 
 async function runBrowserTool(agent, name, args, ctx, log) {
