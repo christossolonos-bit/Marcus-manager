@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { streamChat, shortName, tiers } from './llm.js';
+import { checkStep } from './decide.js';
 import * as store from './agents.js';
 import { voiceList } from './voice.js';
 import { WORK_TOOLS, WORK_TOOL_NAMES, EMAIL_TOOLS, DISCORD_TOOLS, MUSIC_TOOLS, discordReady, emailEnabled, runWorkTool, isAskFirstRule } from './tools/index.js';
@@ -239,7 +240,8 @@ async function runTool(agent, call, ctx) {
   const name = call.function.name;
   if (agent.askFirst && !lookOnlyOrAsksItself(name, parseArgs(call))) {
     const summary = describeCall(name, parseArgs(call));
-    const decision = ctx.approve ? await ctx.approve({ agent, key: `ask-first:${name}`, summary, detail: '', canAlways: false }) : (ctx.routine ? 'away' : 'no-card');
+    const check = LOOK_ONLY.has(name) ? null : await checkStep(ctx.userText, summary);
+    const decision = ctx.approve ? await ctx.approve({ agent, key: `ask-first:${name}`, summary, detail: '', canAlways: false, check }) : (ctx.routine ? 'away' : 'no-card');
     store.logActivity(agent.id, name, `${decision === 'once' ? 'Allowed' : decision === 'deny' ? 'Denied' : `Not asked (${decision})`}: ${summary}`, decision === 'once' ? 'approved' : 'denied');
     if (decision !== 'once') {
       return decision === 'deny'
@@ -352,7 +354,7 @@ async function runToolInner(agent, call, ctx) {
         think(agent, { to: `${target.icon} ${target.name}`, text: String(args.message || '') }); // agents talking to each other show in the Thoughts box
         // While the other agent works, this one only waits, so it gives its working place back.
         const out = await ctx.place.pause(() => runTurn(target.id, String(args.message || ''), {
-          signal: ctx.signal, from: promptName(agent), approve: ctx.approve, browserAllowed: ctx.browser, parentUsage: ctx.usage,
+          signal: ctx.signal, from: promptName(agent), approve: ctx.approve, cards: ctx.cards, browserAllowed: ctx.browser, parentUsage: ctx.usage,
           job: ctx.job, chain: ctx.chain,
           onEvent: (ev) => {
             if (ev.type === 'note') ctx.onEvent?.({ type: 'note', text: `${target.icon} ${ev.text}` });
@@ -455,7 +457,7 @@ export async function runTurn(agentId, userContent, opts = {}) {
   try { return await runTurnInner(agentId, userContent, { ...opts, onEvent, onDelta }); } finally { live(agentId, 'ready'); }
 }
 
-async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, from, image, source, approve, browserAllowed, routine, tier, parentUsage, extraUsage, job, chain, pub, steer } = {}) {
+async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, from, image, source, approve, browserAllowed, routine, tier, parentUsage, extraUsage, job, chain, pub, steer, cards } = {}) {
   const agent = store.getAgent(agentId);
   if (!agent) throw new Error('No such agent');
   const userText = String(userContent).replace(/^\[(What you can see|Chris showed you something)[\s\S]*?\]\n\n/, '');
@@ -495,7 +497,7 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   const who = pub ? `${pub.who || 'someone'} on Discord${String(pub.channel || '').startsWith('voice:') ? ' (voice call)' : ''}` : routine ? `routine "${routine.title}"` : from ? `${from} (on Chris's behalf)` : source === 'discord' ? 'Chris on Discord' : 'Chris on the page';
   let buttonList = null; // the last app button list shown in this reply (kept with it, so it's there after a reload)
   const sendEvent = (ev) => { if (ev?.type === 'buttons') buttonList = { title: ev.title, items: ev.items }; onEvent?.(ev); };
-  const ctx = { who, signal, onEvent: sendEvent, sources: [], changed: false, userText, direct: !from && !routine, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id] };
+  const ctx = { who, signal, onEvent: sendEvent, sources: [], changed: false, userText, direct: !from && !routine, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id], cards: !!cards }; // cards: approval cards can be shown (the page)
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
   const steps = [], notes = [];

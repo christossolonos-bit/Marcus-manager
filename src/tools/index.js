@@ -1,4 +1,5 @@
 // Work tools for every agent: web, files, reminders. Risky ones go through an approval card.
+import { checkStep } from '../decide.js';
 import fs from 'node:fs';
 import * as store from '../agents.js';
 import { webSearch, readPage } from './web.js';
@@ -246,11 +247,19 @@ async function permit(ctx, agent, { key, category, risky, summary, detail, canAl
     if (ctx.askFirstApproved) return true; // a step of something Chris has just said yes to as a whole
     risky = true; canAlways = false;
   }
+  // Laya's second opinion: is this step part of what Chris asked? (searching and looking change nothing)
+  const check = category === 'web' || category === 'screen' ? null : await checkStep(ctx.userText, summary);
+  // a step that clearly isn't part of the request is held for his OK, where a card can be shown
+  const held = !agent.askFirst && check?.verdict === 'off-task' && ctx.cards;
+  if (held) {
+    noteApproval(ctx.actionId, 'held by Laya (off-task)', summary);
+    detail = [detail, `Laya stopped this because it doesn't look like part of what you asked${ctx.userText ? `: "${String(ctx.userText).replace(/^(\[[^\]]*\]\n)+/, '').slice(0, 120)}"` : ''}.`].filter(Boolean).join('\n\n');
+  }
   const byRule = askFirstByRule(agent, category);
-  if (!risky && !byRule) return true;
-  if (!byRule && canAlways && agent.allow?.includes(key)) return true;
+  if (!risky && !byRule && !held) return true;
+  if (!byRule && !held && canAlways && agent.allow?.includes(key)) return true;
   if (!ctx.approve) return false;
-  const decision = await ctx.approve({ agent, key, summary, detail, canAlways: canAlways && !byRule });
+  const decision = await ctx.approve({ agent, key, summary, detail, canAlways: canAlways && !byRule && !held, check });
   if (decision === 'always') store.allowAlways(agent.id, key);
   noteApproval(ctx.actionId, decision === 'once' ? 'allowed once' : decision === 'always' ? 'allowed always' : decision === 'deny' ? 'denied' : decision === 'away' ? 'skipped (Chris away)' : String(decision), summary);
   const ok = decision === 'once' || decision === 'always';

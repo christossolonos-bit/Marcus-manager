@@ -114,6 +114,7 @@ function showApproval(bubble, ev) {
   card.className = 'approval';
   card.innerHTML = `<div class="q">${esc(ev.icon)} <b>${esc(ev.name)}</b> wants to: ${esc(ev.summary)}</div>` +
     (ev.detail ? `<pre class="detail">${esc(ev.detail)}</pre>` : '') +
+    (ev.check ? `<div class="laya ${esc(ev.check.verdict)}">${esc(ev.check.text)}</div>` : '') +
     `<div class="btns"><button data-d="once" class="ok">Allow once</button>` +
     (ev.canAlways ? `<button data-d="always">Always allow</button>` : '') +
     `<button data-d="deny" class="no">Deny</button></div><div class="hint">You can also say “yes” or “no”.</div>`;

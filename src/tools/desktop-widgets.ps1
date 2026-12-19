@@ -363,6 +363,11 @@ function Add-Approval($ev) {
   $sp = New-Object System.Windows.Controls.StackPanel; $b.Child = $sp
   $t = Text "$($ev.icon) $($ev.name) asks: $($ev.summary)" (14 * $k) $white 'SemiBold'; $t.TextWrapping = 'Wrap'; [void]$sp.Children.Add($t)
   if ($ev.detail) { $d = Text ([string]$ev.detail) (12.5 * $k) $soft; $d.TextWrapping = 'Wrap'; $d.Margin = New-Object System.Windows.Thickness 0, (4 * $k), 0, 0; [void]$sp.Children.Add($d) }
+  if ($ev.check) {
+    # Laya's second opinion
+    $lc = if ($ev.check.verdict -eq 'off-task') { [System.Windows.Media.Color]::FromRgb(255, 190, 110) } elseif ($ev.check.verdict -eq 'fits') { [System.Windows.Media.Color]::FromRgb(140, 225, 180) } else { $dim }
+    $lt = Text ([string]$ev.check.text) (12.5 * $k) $lc $(if ($ev.check.verdict -eq 'off-task') { 'Bold' } else { 'Normal' }); $lt.TextWrapping = 'Wrap'; $lt.Margin = New-Object System.Windows.Thickness 0, (6 * $k), 0, 0; [void]$sp.Children.Add($lt)
+  }
   $row = New-Object System.Windows.Controls.WrapPanel; $row.Margin = New-Object System.Windows.Thickness 0, (8 * $k), 0, 0
   $choices = @(@('once', 'Allow once')); if ($ev.canAlways) { $choices += , @('always', 'Always allow') }; $choices += , @('deny', 'Deny')
   foreach ($c in $choices) {

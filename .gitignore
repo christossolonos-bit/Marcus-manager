@@ -4,3 +4,4 @@ node_modules/
 logs/
 workspace/
 *.log
+.laya/

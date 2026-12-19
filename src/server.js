@@ -10,6 +10,7 @@ import { initUsage, summary as usageSummary } from './usage.js';
 import { voiceEnabled, voiceList, voiceIdFor, startVoice, stopVoice, serveVoice, voiceStream } from './voice.js';
 import * as store from './agents.js';
 import { initBrain, runTurn, onThought, splitRoutineReply, thinkQuietly, onLive, liveState } from './brain.js';
+import { startDecider } from './decide.js';
 import { initFiles } from './tools/files.js';
 import { requestApproval, decide } from './approvals.js';
 import * as rem from './reminders.js';
@@ -387,7 +388,7 @@ async function handleChat(req, res) {
     const { text: reply, interrupted, usage } = await runTurn(agent.id, userContent, {
       steer,
       signal: abort.signal, image: !!image, source: image ? source : undefined,
-      approve: (req) => requestApproval(req, send, abort.signal),
+      approve: (req) => requestApproval(req, send, abort.signal), cards: true,
       onDelta: (d) => { send({ type: 'delta', text: d }); voice?.push(d); announce(); if (d.trim()) say.spokeAt = Date.now(); },
       onEvent: (ev) => {
         if (ev.type === 'working') { sayProgress(ev.tool); send({ type: 'working', tool: ev.tool }); return; }
@@ -598,6 +599,7 @@ async function discordReply({ text, pictures = [], owner, dm, who, channel, call
 server.listen(cfg.port, '127.0.0.1', () => {
   console.log(`${cfg.name} is live on http://localhost:${cfg.port}`);
   // the HUD wallpaper (Chris's own comes back when the server stops)
+  startDecider(); // Laya, the second opinion on the agents' steps (loads in the background)
   startWallpaper(DATA, async (withPc) => {
     const r = withPc ? await readings('gpu,cpu,memory,drives').catch(() => ({})) : {};
     const g = r.gpu?.[0] || {};

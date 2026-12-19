@@ -7,7 +7,7 @@ const WAIT_MS = 10 * 60 * 1000;
 /**
  * Asks Chris. `send` pushes the card to his page. Resolves with 'once' | 'always' | 'deny' | 'timeout' | 'cancelled'.
  */
-export function requestApproval({ agent, key, summary, detail, canAlways = true }, send, signal) {
+export function requestApproval({ agent, key, summary, detail, canAlways = true, check }, send, signal) {
   const id = crypto.randomBytes(6).toString('hex');
   return new Promise((resolve) => {
     const finish = (decision) => {
@@ -20,7 +20,7 @@ export function requestApproval({ agent, key, summary, detail, canAlways = true 
     const onAbort = () => finish('cancelled');
     pending.set(id, { resolve: finish, timer: setTimeout(() => finish('timeout'), WAIT_MS), agentId: agent.id, key });
     signal?.addEventListener('abort', onAbort, { once: true });
-    send({ type: 'approval', id, agentId: agent.id, name: agent.name, icon: agent.icon, summary, detail, canAlways });
+    send({ type: 'approval', id, agentId: agent.id, name: agent.name, icon: agent.icon, summary, detail, canAlways, ...(check ? { check: { verdict: check.verdict, text: check.text } } : {}) });
   });
 }
 
