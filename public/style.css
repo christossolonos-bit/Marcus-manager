@@ -271,3 +271,7 @@ button.danger { border-color: #6b2f36; color: #ffb3b3; background: transparent; 
 .btnlist .n { flex: none; min-width: 2.4em; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; opacity: .75; }
 .btnlist .it:hover b { text-decoration: underline; }
 .btnlist .k { font-size: 11px; opacity: .6; }
+
+/* a checkbox line in the agent's details */
+label.check { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-direction: row; }
+label.check input { width: auto; margin: 0; }

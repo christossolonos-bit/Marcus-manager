@@ -36,9 +36,9 @@ export function initAgents(dataDir, mainName) {
   if (!main.renamed && main.name !== mainName) { main.name = mainName; save(main); }
 }
 
-function blank({ id, name, icon, job, sources = '', rules = [], voice = '' }) {
+function blank({ id, name, icon, job, sources = '', rules = [], voice = '', askFirst = false }) {
   return {
-    id, name, icon: icon || '🤖', job, sources, rules, voice,
+    id, name, icon: icon || '🤖', job, sources, rules, voice, ...(askFirst ? { askFirst: true } : {}),
     memory: [],          // { at, kind: fact|preference|log, text }
     allow: [],           // approval keys Chris chose "Always allow" for
     activity: [],        // { at, tool, text, status }
@@ -80,12 +80,12 @@ export function findAgent(ref) {
     || [...cache.values()].find((a) => !a.main && a.name.toLowerCase().includes(r)) || null;
 }
 
-export function createAgent({ name, icon, job, sources, rules, voice }) {
+export function createAgent({ name, icon, job, sources, rules, voice, askFirst }) {
   name = clip(name, 40);
   if (!name || !clip(job, 1)) throw new Error('An agent needs a name and a job.');
   if (findAgent(name) && findAgent(name).name.toLowerCase() === name.toLowerCase()) throw new Error(`There is already an agent called ${name}.`);
   if (listAgents().length > 40) throw new Error('That is the 40 agent limit. Archive one first.');
-  const agent = blank({ id: slug(name), name, icon: clip(icon, 8), job: clip(job, 1500), sources: clip(sources, 800), rules: cleanRules(rules), voice: clip(voice, 30) });
+  const agent = blank({ id: slug(name), name, icon: clip(icon, 8), job: clip(job, 1500), sources: clip(sources, 800), rules: cleanRules(rules), voice: clip(voice, 30), askFirst: !!askFirst });
   save(agent);
   return agent;
 }
@@ -100,6 +100,8 @@ export function updateAgent(id, patch) {
   if (patch.voice != null) a.voice = clip(patch.voice, 30);
   if (patch.model != null) a.model = ['big', 'small'].includes(patch.model) ? patch.model : undefined;
   if (patch.rules != null) a.rules = cleanRules(patch.rules);
+  // ask Chris before every action (approval cards): see permit() in tools/index.js
+  if (typeof patch.askFirst === 'boolean') { if (patch.askFirst) a.askFirst = true; else delete a.askFirst; }
   if (Array.isArray(patch.allow)) a.allow = patch.allow.filter((k) => typeof k === 'string').slice(0, 50);
   for (const r of cleanRules(patch.add_rules)) if (!a.rules.includes(r)) a.rules.push(r);
   if (patch.remove_rules) {

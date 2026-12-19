@@ -683,7 +683,7 @@ $('newAgentBtn').onclick = () => {
 // ---------------- agent details drawer ----------------
 const d = {
   drawer: $('drawer'), title: $('dTitle'), form: $('dForm'), icon: $('dIcon'), name: $('dName'), job: $('dJob'),
-  sources: $('dSources'), rules: $('dRules'), voice: $('dVoice'), model: $('dModel'), memory: $('dMemory'), memCount: $('dMemCount'), archive: $('dArchive'),
+  sources: $('dSources'), rules: $('dRules'), voice: $('dVoice'), model: $('dModel'), askFirst: $('dAskFirst'), memory: $('dMemory'), memCount: $('dMemCount'), archive: $('dArchive'),
 };
 let detail = null;
 
@@ -699,6 +699,8 @@ async function openDetails() {
   d.model.innerHTML = [['big', `Big: ${CFG.models.big[0] || '?'} (smarter, slower)`], ['small', `Small: ${CFG.models.small[0] || '?'} (fast)`]]
     .map(([v, label]) => `<option value="${v}">${esc(label)}${v === def ? ' (default)' : ''}</option>`).join('');
   d.model.value = detail.model || def;
+  d.askFirst.checked = !!detail.askFirst;
+  d.askFirst.parentElement.hidden = !!detail.main;
   d.archive.hidden = !!detail.main;
   d.memCount.textContent = `(${detail.memory.length})`;
   d.memory.innerHTML = detail.memory.length ? '' : '<li class="dim">Nothing saved yet.</li>';
@@ -900,6 +902,7 @@ d.form.onsubmit = async (e) => {
   e.preventDefault();
   const patch = { icon: d.icon.value, sources: d.sources.value, voice: d.voice.value, model: d.model.value === (detail.main ? 'big' : 'small') ? '' : d.model.value,
     rules: d.rules.value.split('\n').map((x) => x.trim()).filter(Boolean) };
+  if (!detail.main) patch.askFirst = d.askFirst.checked;
   if (!detail.main) { patch.name = d.name.value; patch.job = d.job.value; }
   await fetch(`/api/agents/${detail.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
   d.drawer.hidden = true; loadAgents();

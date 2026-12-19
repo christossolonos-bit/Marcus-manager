@@ -241,6 +241,11 @@ function askFirstByRule(agent, category) {
 
 /** Decides whether to ask. Returns true when allowed to go ahead. */
 async function permit(ctx, agent, { key, category, risky, summary, detail, canAlways = true }) {
+  // "ask before every action": every one is asked, and only once (no "always allow")
+  if (agent.askFirst) {
+    if (ctx.askFirstApproved) return true; // a step of something Chris has just said yes to as a whole
+    risky = true; canAlways = false;
+  }
   const byRule = askFirstByRule(agent, category);
   if (!risky && !byRule) return true;
   if (!byRule && canAlways && agent.allow?.includes(key)) return true;
@@ -706,8 +711,19 @@ async function runBrowserTool(agent, name, args, ctx, log) {
       if (!steps.length) return { result: 'No steps were given.' };
       const startPage = await br.look();
       const seen = startPage.items.map(br.itemLabel);
+      // asking before every action: one card for all the steps, each named
+      let wholeOk = false;
+      if (agent.askFirst) {
+        const list = steps.map((st, k) => `${k + 1}. ${st.action}${st.item ? ` "${seen[Number(st.item) - 1] || `item ${st.item}`}"` : ''}${st.text ? ` typing "${String(st.text).slice(0, 40)}"` : ''}${st.press_enter ? ' + Enter' : ''}${st.direction ? ` ${st.direction}` : ''}`).join('\n');
+        const summary = `Do ${steps.length} step${steps.length > 1 ? 's' : ''} on ${host(startPage.url)}`;
+        if (!await ok(summary, true, list)) return refused(summary, ctx);
+        wholeOk = true;
+      }
+      const prevOk = ctx.askFirstApproved;
       const done = [];
       let stopped = '';
+      if (wholeOk) ctx.askFirstApproved = true;
+      try {
       for (const [k, st] of steps.entries()) {
         if (ctx.signal?.aborted) break;
         const action = String(st.action || '');
@@ -725,6 +741,7 @@ async function runBrowserTool(agent, name, args, ctx, log) {
         if (!/^\[Browser page/.test(out.result)) { stopped = `Step ${k + 1} (${action}) did not happen: ${out.result.split('\n')[0]}`; break; }
         done.push(`${k + 1}. ${action}${st.item ? ` [${st.item}]` : ''}${st.text ? ` "${String(st.text).slice(0, 40)}"` : ''}${st.press_enter ? ' + Enter' : ''}`);
       }
+      } finally { ctx.askFirstApproved = prevOk; }
       const p = await br.look();
       return { result: pageResult(p, `Done ${done.length} of ${steps.length} steps:\n${done.join('\n') || '(none)'}${stopped ? `\n${stopped}` : ''}\n\n`), note: done.length > 1 ? `⚡ ${done.length} browser steps in one go` : null };
     }

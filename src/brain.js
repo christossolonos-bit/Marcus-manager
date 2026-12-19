@@ -49,6 +49,7 @@ function memoryBlock(a, pick) {
   const parts = [];
   if (a.bringUp && Date.now() - Date.parse(a.bringUp.at) < 2 * 86400000) parts.push(`Something you thought about on your own while Chris was away (${day(a.bringUp.at)}): "${a.bringUp.text}". Mention it briefly, once, only if it fits naturally with what he says now; otherwise leave it.`);
   if (a.rules.length) parts.push(`Lasting rules from Chris (always follow these, they override anything else):\n${a.rules.map((r) => `- ${r}${isAskFirstRule(r) ? ' (Enforced automatically: when you use the tool, an approval card asks Chris. So do NOT ask him in words; just use the tool.)' : ''}`).join('\n')}`);
+  if (a.askFirst) parts.push(`Chris has set you to ASK BEFORE EVERY ACTION. Each tool you use shows him a Yes / No card first, automatically, so don't ask him in words; just use the tool, one step at a time. Do exactly what he asked and nothing more: no extra steps he didn't ask for (no saving, no new files or folders, no closing or tidying up). If a card is denied, stop and ask him what he wants instead. If something can't be done with your tools (for example drawing in Paint: you can press buttons and type, but you can't move the mouse to draw), say so plainly instead of trying other buttons.`);
   const mem = pick ? pick.memories : a.memory.slice(-60);
   if (mem.length) parts.push(`What you remember (with the date you saved it; "log" is your own work log; "his words" means Chris said it himself):\n${mem.map((m) => `- [${day(m.at)}, ${m.kind}${m.own ? ', his words' : ''}] ${m.text}`).join('\n')}` +
     (pick?.faded ? `\n(${pick.faded} older memories have faded because they weren't used; recall still finds them.)` : ''));
@@ -153,6 +154,7 @@ const MAIN_TOOLS = [
     sources: { type: 'string', description: 'What it works from (things Chris will tell or show it, topics, places). Optional.' },
     rules: { type: 'array', items: { type: 'string' }, description: 'ONLY rules Chris stated for THIS agent in this request ("never…", "always…"). Usually empty. Never copy another agent\'s rules or add your own.' },
     voice: { type: 'string', description: 'Optional voice name for it to speak with.' },
+    ask_first: { type: 'boolean', description: 'true when Chris wants this agent to ask him before everything it does, or to do only exactly what he says ("ask me first", "only what I tell it", "nothing on its own"). Then every action shows him a Yes / No card first.' },
   }, ['name', 'icon', 'job']),
   fn('update_agent', 'Change a helper agent: its name, icon, job, sources, voice, or add/remove rules.', {
     agent: { type: 'string', description: 'Agent id or name' },
@@ -160,6 +162,7 @@ const MAIN_TOOLS = [
     model: { type: 'string', enum: ['big', 'small'], description: 'Model size: "big" (smarter, slower) or "small" (fast). Only if Chris asks.' },
     add_rules: { type: 'array', items: { type: 'string' } },
     remove_rules: { type: 'array', items: { type: 'string' } },
+    ask_first: { type: 'boolean', description: 'Set true when Chris wants it to ask him before every action (a Yes / No card each time). Only Chris can turn this off, in the agent\'s Details.' },
   }, ['agent']),
   fn('rename_agent', 'Rename an agent when Chris asks: one of his helpers, or yourself (agent "me"). Only the name changes; its job, memory, rules and routines stay.', {
     agent: { type: 'string', description: 'The agent\'s current id or name, or "me" for yourself' },
@@ -187,8 +190,63 @@ function parseArgs(call) {
 
 /** Runs one tool. Returns { result (for the model), note (for the page) }. */
 // Every tool call is written to the action log (start, then end); searching the log itself isn't.
+// "Ask before every action" (agent.askFirst): tools that only look change nothing and go ahead; tools that ask with
+// their own exact words (pressing a named button, opening a page, writing a file) ask there; everything else is
+// asked here, with what it is about to do.
+const LOOK_ONLY = new Set(['recall', 'action_log', 'list_files', 'list_reminders', 'list_routines', 'pc_status', 'browser_look', 'browser_tabs', 'find_radio_stations']);
+const ASKS_ITSELF = new Set(['web_search', 'read_webpage', 'read_file', 'write_file', 'delete_file', 'set_reminder', 'look_at_screen', 'browser_open', 'browser_click', 'browser_type', 'browser_do']);
+function lookOnlyOrAsksItself(name, args) {
+  if (LOOK_ONLY.has(name) || ASKS_ITSELF.has(name)) return true;
+  if (name === 'app') return ['windows', 'read', 'buttons', 'routines', 'open', 'press', 'fill', 'run'].includes(String(args.action || ''));
+  return false;
+}
+function describeCall(name, a) {
+  const q = (s, n = 80) => `"${String(s ?? '').replace(/\s+/g, ' ').slice(0, n)}"`;
+  switch (name) {
+    case 'remember': return `Remember: ${q(a.text)}`;
+    case 'forget': return `Forget what it remembers about ${q(a.text)}`;
+    case 'ask_agent': return `Ask ${a.agent || 'another agent'}: ${q(a.message)}`;
+    case 'change_voice': return `Change its voice to ${a.voice}`;
+    case 'create_routine': return `Create a routine: ${q(a.title || a.task)}`;
+    case 'change_routine': return `Change the routine ${q(a.routine || a.id || a.title)}`;
+    case 'delete_routine': return `Delete the routine ${q(a.routine || a.id || a.title)}`;
+    case 'run_routine_now': return `Run the routine ${q(a.routine || a.id || a.title)} now`;
+    case 'cancel_reminder': return `Cancel the reminder ${q(a.reminder || a.id || a.text)}`;
+    case 'move_reminder': return `Move the reminder ${q(a.reminder || a.id || a.text)}`;
+    case 'browser_scroll': return `Scroll the browser page ${a.direction || 'down'}`;
+    case 'browser_back': return 'Go back a page in the browser';
+    case 'browser_close': return 'Close the browser';
+    case 'browser_close_tab': return 'Close a browser tab';
+    case 'browser_switch_tab': return `Switch to browser tab ${a.tab ?? a.index ?? ''}`.trim();
+    case 'browser_hand_to_chris': return `Hand the browser to you: ${q(a.reason)}`;
+    case 'browser_wait_for': return `Watch the page for ${q(a.what || a.text)}`;
+    case 'browser_look_at_screen': return 'Look at the browser page as a picture';
+    case 'set_browser_speed': return `Set the browser speed to ${a.speed}`;
+    case 'discord_dm': return `Send you a Discord message: ${q(a.message)}`;
+    case 'discord_guests': return `Discord guests: ${a.action}${a.who ? ` ${a.who}` : ''}`;
+    case 'play_music': return `Play ${q(a.query || a.what)}`;
+    case 'music_control': return `Music: ${a.action}${a.volume ? ` ${a.volume}` : ''}`;
+    case 'email_list': return 'Look at your inbox';
+    case 'email_search': return `Search your email for ${q(a.query)}`;
+    case 'email_read': return 'Read an email';
+    case 'email_draft': return `Write an email draft to ${a.to || 'someone'}`;
+    case 'app': return `${a.action} ${a.name || a.app || ''} (apps)`.trim();
+    default: return `${liveWords(name)}${Object.keys(a || {}).length ? `: ${JSON.stringify(a).slice(0, 120)}` : ''}`;
+  }
+}
+
 async function runTool(agent, call, ctx) {
   const name = call.function.name;
+  if (agent.askFirst && !lookOnlyOrAsksItself(name, parseArgs(call))) {
+    const summary = describeCall(name, parseArgs(call));
+    const decision = ctx.approve ? await ctx.approve({ agent, key: `ask-first:${name}`, summary, detail: '', canAlways: false }) : (ctx.routine ? 'away' : 'no-card');
+    store.logActivity(agent.id, name, `${decision === 'once' ? 'Allowed' : decision === 'deny' ? 'Denied' : `Not asked (${decision})`}: ${summary}`, decision === 'once' ? 'approved' : 'denied');
+    if (decision !== 'once') {
+      return decision === 'deny'
+        ? { result: `NOT DONE: Chris pressed No on the card for "${summary}", so it did not happen. Stop, and ask him what he wants instead.`, note: `🚫 Not allowed: ${summary}` }
+        : { result: `NOT DONE: you're set to ask Chris before every action, and he couldn't be asked here (${decision}), so "${summary}" did not happen. Tell him it is waiting for his OK.`, note: `⏸ Waiting for Chris: ${summary}` };
+    }
+  }
   if (name === 'action_log') return runToolInner(agent, call, ctx);
   const id = actions.startAction({ agent, tool: name, args: parseArgs(call), who: ctx.who || 'Chris' });
   const prev = ctx.actionId;
@@ -241,7 +299,7 @@ async function runToolInner(agent, call, ctx) {
         if (!agent.main) throw new Error('Only the main assistant can create agents.');
         // Rules only when Chris actually stated some; the model tends to copy earlier agents' rules.
         const statedRules = /\b(never|always|don'?t|do not|must|mustn'?t|only|from now on|rule|not allowed)\b/i.test(ctx.userText || '');
-        const a = store.createAgent({ ...args, rules: statedRules ? args.rules : [] });
+        const a = store.createAgent({ ...args, rules: statedRules ? args.rules : [], askFirst: args.ask_first === true });
         ctx.changed = true;
         return { result: `Created ${a.icon} ${a.name} (id "${a.id}"). It now appears in Chris's sidebar.`, note: `${a.icon} Created agent ${a.name}`, agentId: a.id };
       }
@@ -249,7 +307,9 @@ async function runToolInner(agent, call, ctx) {
         if (!agent.main) throw new Error('Only the main assistant can change agents.');
         const target = store.findAgent(args.agent);
         if (!target || target.main) throw new Error(`No helper agent called "${args.agent}".`);
-        const { agent: _, ...patch } = args;
+        const { agent: _, ask_first, ...patch } = args;
+        // the main assistant can turn "ask before every action" on, never off (only Chris, in Details)
+        if (ask_first === true) patch.askFirst = true;
         const a = store.updateAgent(target.id, patch);
         ctx.changed = true;
         return { result: `Updated ${a.name}. Rules now: ${a.rules.join(' | ') || 'none'}.`, note: `${a.icon} Updated ${a.name}` };

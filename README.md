@@ -49,6 +49,8 @@ Every agent can now:
 
 **Approval cards** offer **Allow once**, **Always allow** or **Deny**. You can also type or say "yes" or "no".
 
+**Ask me before every action:** an agent with this switch on (in its Details, or when you tell Marcus "make an agent that only does what I say and asks me first") shows a Yes / No card before *everything* it does: each button it presses (by name, for example Press "New folder" in Paint), each page it opens, each file, search, memory or message. There's no "Always allow" for it, so every step is asked. Only looks that change nothing (the list of buttons, the page it's on, its own memory search) go ahead without a card. It is also told to do exactly what you asked and nothing more, and to say so when something can't be done (for example drawing in Paint: it can press buttons and type, but it can't move the mouse to draw). Marcus can turn the switch on, but only you can turn it off. On Discord there are no cards, so such an agent waits for you at the page instead of acting.
+
 A rule like "always ask me before you change any file" makes that kind of action ask every time, even inside the workspace.
 
 ⓘ **Details** now also shows reminders, the actions you always allow (removable), and an **activity log**.
