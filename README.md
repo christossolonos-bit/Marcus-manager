@@ -73,11 +73,16 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - **App routines:** "save that as go live" keeps the last steps (from the last 15 minutes), and "do go live" runs them again. They're saved in `data/app-routines/`.
 - **Credit:** adapted from [OpenSteward](https://github.com/seed0001/jarvis-fast) (MIT License, © 2026 seed0001 and the OpenSteward contributors): `src/tools/app-buttons.ps1` and `src/tools/apps.js`.
 
-## The HUD wallpaper
-- **When Marcus starts,** your desktop becomes a holographic "systems online" screen, an original design: a glowing core with turning rings, the main agent's name, a System panel (processor, graphics card, memory, drive C:) and an Agents panel (ready or working). Every desktop icon gets a glowing frame behind it, lined up with where the icon sits. The icons stay real and clickable.
-- **Live:** it's redrawn every 5 minutes with fresh readings and icon positions (`WALLPAPER_EVERY_MIN`, `0` draws it once). `WALLPAPER_COLOUR=#ff3355` changes the colour, and `WALLPAPER=off` turns it off.
-- **Your own wallpaper comes back** when Marcus stops, however he stops. A small watcher waits for the server to end, even when it's closed by force. A copy of your own wallpaper is kept in `data/wallpaper/` until then.
-- **Icon positions** are asked from Explorer itself, the same way desktop organisers do it. Nothing is moved.
+## The animated desktop theme
+- **When Marcus starts,** your desktop turns into a moving holographic screen, an original design: a breathing core with turning rings, the main agent's name, and live System and Agents panels (processor, graphics card, memory, drive C:, and who is ready or working).
+- **Your shortcuts orbit the core** in groups: Apps, Games, Create, AI & Code, Web & TV, Tools, Files and System (This PC, Recycle Bin, Downloads, Documents, Settings). They are sorted from your Desktop folder by name.
+- **Click a group** and its apps unfold out of the core as glowing tiles with their own icons. Click a tile to open the app. Click the core, right-click, press Esc or click empty space to fold them back.
+- **Moving a shortcut to another group:** add it to `data/desktop-groups.json`, for example `{ "Blender 5.1": "Games", "AuthorHub": "Create" }`.
+- **It stays behind your windows,** like a wallpaper. While it runs, the normal desktop icons are hidden, because the theme shows them itself.
+- **A still picture underneath:** the same design is also set as your wallpaper, so it looks right while the theme starts. It's redrawn every 5 minutes (`WALLPAPER_EVERY_MIN`, `0` draws it once).
+- **Settings:** `WALLPAPER_COLOUR=#ff3355` changes the colour. `WALLPAPER=picture` shows only the still picture (with glowing frames behind the normal icons), and `WALLPAPER=off` turns both off.
+- **Everything comes back** when Marcus stops, however he stops. A small watcher waits for the server to end, even when it's closed by force, then shows your icons again and puts your own wallpaper back. A copy of your wallpaper is kept in `data/wallpaper/` until then. If the PC was switched off while the theme was up, your saved copy is kept and used next time.
+- **Antivirus:** the Windows parts are built once into `data/native/` and loaded from there, instead of new files in the temp folder each time, which Bitdefender blocks. If your antivirus still stops it, allow only the `D:\AI CHRIS 2026` folder.
 
 ## Looking at your screen
 - **As text, with numbers:** "look at my screen" reads it the way a web page is read, with no picture and nothing sent to a vision model. The agent gets the open apps, the text the app in front shows, and its numbered buttons. Then you can say "press 12" or "press Share Your Screen".

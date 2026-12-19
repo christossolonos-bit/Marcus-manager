@@ -7,7 +7,9 @@
 #   wallpaper.ps1 draw    <info.json> <out.png> [w] [h]          only draw (for testing)
 param([string]$op, [string]$a1, [string]$a2, [string]$a3, [int]$w = 0, [int]$h = 0)
 $ErrorActionPreference = 'Stop'
-Add-Type -ReferencedAssemblies System.Drawing, System.Windows.Forms -TypeDefinition @'
+. (Join-Path $PSScriptRoot 'native.ps1')
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+$cs = @'
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -161,12 +163,15 @@ public static class Hud {
   }
 }
 '@
+Use-Native -Name 'hud' -Type 'Hud' -Source $cs -References System.Drawing, System.Windows.Forms
 # Windows' own calls (kept apart from the drawing code): real screen pixels, and reading / setting the wallpaper
-Add-Type -Namespace Wall -Name Win -MemberDefinition @'
+Use-NativeCalls -Name 'wallcalls' -Namespace 'Wall' -Class 'Win' -Members @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(int action, int param, System.Text.StringBuilder v, int flags);
 [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SystemParametersInfoW")] public static extern bool SetParam(int action, int param, string v, int flags);
 [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr v);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindowEx(System.IntPtr p, System.IntPtr a, string c, string t);
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int cmd);
 '@
 try { if (-not [Wall.Win]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))) { [void][Wall.Win]::SetProcessDPIAware() } } catch { [void][Wall.Win]::SetProcessDPIAware() }
 function Get-Current { $sb = New-Object System.Text.StringBuilder 1024; [void][Wall.Win]::SystemParametersInfo(0x73, $sb.Capacity, $sb, 0); $sb.ToString() }
@@ -183,7 +188,7 @@ function Draw-Hud($info, $out, $W, $H) {
 }
 # Where the desktop's icons are, asked from Explorer itself (its folder view, the documented way desktop organisers
 # use; nothing is moved): "|x|y|w|h" in the main screen's pixels.
-Add-Type -TypeDefinition @'
+$cs = @'
 using System;
 using System.Runtime.InteropServices;
 using System.Collections.Generic;
@@ -234,6 +239,7 @@ public static class DeskIcons {
   }
 }
 '@
+Use-Native -Name 'deskicons' -Type 'DeskIcons' -Source $cs
 function Get-DesktopIcons {
   try {
     $scr = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -248,7 +254,22 @@ function Get-DesktopIcons {
   } catch { @() }
 }
 $desk = 'HKCU:\Control Panel\Desktop'
+# the desktop icons (the animated theme hides them while it runs)
+function Show-DesktopIcons {
+  $n = [NullString]::Value
+  foreach ($top in @('Progman', 'WorkerW')) {
+    $w = [IntPtr]::Zero
+    do {
+      $w = [Wall.Win]::FindWindowEx([IntPtr]::Zero, $w, $top, $n)
+      if ($w -ne [IntPtr]::Zero) {
+        $def = [Wall.Win]::FindWindowEx($w, [IntPtr]::Zero, 'SHELLDLL_DefView', $n)
+        if ($def -ne [IntPtr]::Zero) { $lv = [Wall.Win]::FindWindowEx($def, [IntPtr]::Zero, 'SysListView32', $n); if ($lv -ne [IntPtr]::Zero) { [void][Wall.Win]::ShowWindow($lv, 5); return } }
+      }
+    } while ($w -ne [IntPtr]::Zero)
+  }
+}
 function Restore-Own($stateFile) {
+  Show-DesktopIcons
   if (-not (Test-Path -LiteralPath $stateFile)) { return 'nothing to restore' }
   $st = Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json
   # the copy made before the HUD went up: Windows keeps the current wallpaper as one file (TranscodedWallpaper) and
@@ -258,6 +279,7 @@ function Restore-Own($stateFile) {
   if ($null -ne $st.tile) { Set-ItemProperty $desk -Name TileWallpaper -Value ([string]$st.tile) }
   Set-Wall ($img)
   Remove-Item -LiteralPath $stateFile -Force
+  Remove-Item -LiteralPath (Join-Path (Split-Path $stateFile) 'hud-is-up') -Force -ErrorAction SilentlyContinue
   "restored $img"
 }
 
@@ -265,15 +287,20 @@ switch ($op) {
   'draw' { Draw-Hud (Read-Info $a1) $a2 $w $h; "drew $a2" }
   'apply' {
     $info = Read-Info $a1; $stateFile = $a2; $out = $a3
+    $flag = Join-Path (Split-Path $stateFile) 'hud-is-up'
     if (-not (Test-Path -LiteralPath $stateFile)) {
-      # Chris's own wallpaper, kept (with a copy, in case the original file goes away) until it is put back
+      # Chris's own wallpaper, kept (with a copy, in case the original file goes away) until it is put back.
+      # If the HUD is still up from last time (the PC was switched off before it was put back), the current
+      # wallpaper is the HUD: the copy made then is his, so it is kept.
       $cur = (Get-Current)
-      $copy = ''
-      if ($cur -and (Test-Path -LiteralPath $cur) -and $cur -notlike '*hud-wallpaper*') {
+      $copy = Get-ChildItem -LiteralPath (Split-Path $stateFile) -Filter 'your-own-wallpaper.*' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+      if (-not (Test-Path -LiteralPath $flag) -and $cur -and (Test-Path -LiteralPath $cur) -and $cur -notlike '*hud-wallpaper*') {
         $ext = [IO.Path]::GetExtension($cur); if (-not $ext) { $ext = '.jpg' } # TranscodedWallpaper has none (it's a JPEG)
+        if ($copy) { Remove-Item -LiteralPath $copy -Force }
         $copy = Join-Path (Split-Path $stateFile) ('your-own-wallpaper' + $ext)
         Copy-Item -LiteralPath $cur -Destination $copy -Force
       }
+      if (-not $copy) { $copy = '' }
       $p = Get-ItemProperty $desk
       @{ path = $cur; copy = $copy; style = $p.WallpaperStyle; tile = $p.TileWallpaper; at = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding UTF8
     }
@@ -281,6 +308,7 @@ switch ($op) {
     Set-ItemProperty $desk -Name WallpaperStyle -Value '10'   # fill
     Set-ItemProperty $desk -Name TileWallpaper -Value '0'
     Set-Wall ($out)
+    Set-Content -LiteralPath $flag -Value (Get-Date).ToString('o')
     "applied $out"
   }
   'restore' { Restore-Own $a1 }

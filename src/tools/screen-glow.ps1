@@ -6,7 +6,8 @@
 #   labels n,x,y,w,h;...   a numbered badge on each of these buttons (screen pixels), until "labels clear"
 #   quit
 $ErrorActionPreference = 'Stop'
-Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+. (Join-Path $PSScriptRoot 'native.ps1')
+$cs = @'
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -159,4 +160,5 @@ public static class Glow {
 
 }
 '@
+Use-Native -Name 'glow' -Type 'Glow' -Source $cs -References System.Windows.Forms, System.Drawing
 [Glow]::Run()

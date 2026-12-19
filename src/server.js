@@ -591,8 +591,8 @@ async function discordReply({ text, pictures = [], owner, dm, who, channel, call
 server.listen(cfg.port, '127.0.0.1', () => {
   console.log(`${cfg.name} is live on http://localhost:${cfg.port}`);
   // the HUD wallpaper (Chris's own comes back when the server stops)
-  startWallpaper(DATA, async () => {
-    const r = await readings('gpu,cpu,memory,drives').catch(() => ({}));
+  startWallpaper(DATA, async (withPc) => {
+    const r = withPc ? await readings('gpu,cpu,memory,drives').catch(() => ({})) : {};
     const g = r.gpu?.[0] || {};
     const c = (r.drives || []).find((d) => /^C/i.test(d.drive)) || r.drives?.[0];
     const working = new Set(teamStatus().working);
