@@ -5,7 +5,8 @@
 // On top of it runs the animated desktop theme (desktop-theme.ps1): the core, the shortcuts in rings, click to unfold.
 // WALLPAPER=picture shows only the still picture; WALLPAPER=off turns both off; WALLPAPER_COLOUR=#rrggbb picks the
 // colour; WALLPAPER_EVERY_MIN (default 5, 0: drawn once). data/desktop-groups.json moves shortcuts between groups:
-// { "Blender 5.1": "Games", "AuthorHub": "Create" }.
+// { "Blender 5.1": "Games", "AuthorHub": "Create" }. The theme's widgets (chat, live agents, System, thoughts) talk to
+// this server; where Chris drags them is kept in data/desktop-widgets.json.
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -45,7 +46,7 @@ export async function startWallpaper(dataDir, info, timezone) {
   launchApart(SCRIPT, ['watch', String(process.pid), STATE]);
   const every = Number(process.env.WALLPAPER_EVERY_MIN ?? 5);
   if (every > 0) timer = setInterval(() => draw(timezone, true).catch(() => {}), every * 60000);
-  // the agents' panel changes often (ready / working): the theme reads it every few seconds
+  // the theme's System widget reads it every few seconds (the agents are live from the server's events)
   if (themeWanted()) fast = setInterval(() => draw(timezone, false).catch(() => {}), 15000);
   return true;
 }
@@ -53,12 +54,13 @@ export async function startWallpaper(dataDir, info, timezone) {
 function startTheme(dataDir) {
   // it closes by itself (and shows the desktop icons again) when this server ends
   launchApart(THEME, ['-ServerPid', String(process.pid), '-InfoFile', path.join(DIR, 'info.json'), '-GroupsFile', path.join(dataDir, 'desktop-groups.json'),
-    '-Accent', process.env.WALLPAPER_COLOUR || '#00d8ff'], true);
+    '-Accent', process.env.WALLPAPER_COLOUR || '#00d8ff', '-ServerUrl', `http://127.0.0.1:${Number(process.env.PORT || 8790)}`,
+    '-WidgetsFile', path.join(dataDir, 'desktop-widgets.json')], true);
 }
 
 async function draw(timezone, picture) {
-  // fresh PC readings for the picture; the 15-second refreshes reuse the last ones
-  if (picture || !lastPc || Date.now() - lastPcAt > 5 * 60000) { const i0 = await getInfo(true); lastPc = i0.pc; lastPcAt = Date.now(); }
+  // fresh PC readings for the picture and once a minute for the theme's System widget
+  if (picture || !lastPc || Date.now() - lastPcAt > 60000) { const i0 = await getInfo(true); lastPc = i0.pc; lastPcAt = Date.now(); }
   const i = { ...(await getInfo(false)), pc: lastPc };
   const now = new Date().toLocaleString('en-GB', { timeZone: timezone, hour: '2-digit', minute: '2-digit' });
   const pc = i.pc || {};

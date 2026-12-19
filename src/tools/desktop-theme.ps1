@@ -6,9 +6,14 @@
 # The normal desktop icons are hidden while it runs and shown again when it closes. It closes by itself when the
 # server (ServerPid) ends. Nothing here is compiled: the layout is WPF objects, and Windows' own calls are a few
 # small declarations, built once into data\native (see native.ps1).
+# Folders open inside the theme (desktop-folders.ps1), and widgets show the assistant itself: a chat, the agents
+# live, the PC and the agents' thoughts (desktop-widgets.ps1).
 #   desktop-theme.ps1 -ServerPid 1234 -InfoFile data\wallpaper\info.json -GroupsFile data\desktop-groups.json
+#                     -ServerUrl http://127.0.0.1:8790 -WidgetsFile data\desktop-widgets.json
 param([int]$ServerPid = 0, [string]$InfoFile = '', [string]$GroupsFile = '', [string]$Accent = '#00d8ff',
-  [string]$Snapshot = '', [string]$SnapshotGroup = '', [switch]$KeepIcons)  # testing: save a picture of the theme itself (nothing else on the screen), then close
+  [string]$ServerUrl = '', [string]$WidgetsFile = '',
+  # testing: save a picture of the theme itself (nothing else on the screen), then close
+  [string]$Snapshot = '', [string]$SnapshotGroup = '', [string]$SnapshotFolder = '', [string]$SnapshotSay = '', [int]$SnapshotWait = 4, [int]$SnapshotSayWait = 40, [string]$SnapshotClick = '', [string]$SnapshotLive = '', [string]$TestOpen = '', [switch]$KeepIcons)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Drawing
 . (Join-Path $PSScriptRoot 'native.ps1')
@@ -72,8 +77,9 @@ function Get-Items {
     }
   }
   # the desktop's own places, since its icons are hidden
-  foreach ($p in @(@('This PC', 'shell:MyComputerFolder'), @('Recycle Bin', 'shell:RecycleBinFolder'), @('Downloads', 'shell:Downloads'), @('Documents', 'shell:Personal'), @('Settings', 'ms-settings:'))) {
-    [void]$items.Add([pscustomobject]@{ Name = $p[0]; Path = $p[1]; Target = ''; Group = 'System'; IsDir = $p[1] -notlike 'ms-settings*'; Kind = 'shell' })
+  $script:downloads = try { (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path } catch { Join-Path $env:USERPROFILE 'Downloads' }
+  foreach ($p in @(@('This PC', 'shell:MyComputerFolder', 'thispc'), @('Recycle Bin', 'shell:RecycleBinFolder', 'recyclebin'), @('Downloads', 'shell:Downloads', $script:downloads), @('Documents', 'shell:Personal', [Environment]::GetFolderPath('MyDocuments')), @('Settings', 'ms-settings:', ''))) {
+    [void]$items.Add([pscustomobject]@{ Name = $p[0]; Path = $p[1]; Target = $p[2]; Group = 'System'; IsDir = $p[1] -notlike 'ms-settings*'; Kind = 'shell' })
   }
   $items | Sort-Object Name
 }
@@ -156,6 +162,23 @@ $bg.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.Win
 $win.Background = $bg
 $root = New-Object System.Windows.Controls.Canvas
 $win.Content = $root
+$sbXaml = @"
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Style TargetType="ScrollBar">
+    <Setter Property="Width" Value="8"/><Setter Property="MinWidth" Value="8"/>
+    <Setter Property="Template"><Setter.Value>
+      <ControlTemplate TargetType="ScrollBar">
+        <Track Name="PART_Track" IsDirectionReversed="True">
+          <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
+            <Border CornerRadius="4" Background="#88$($Accent.TrimStart('#'))"/>
+          </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+        </Track>
+      </ControlTemplate>
+    </Setter.Value></Setter>
+  </Style>
+</ResourceDictionary>
+"@
+try { $win.Resources.MergedDictionaries.Add([System.Windows.Markup.XamlReader]::Parse($sbXaml)) } catch { }
 
 # a fine grid
 $grid = New-Object System.Windows.Media.DrawingBrush
@@ -222,12 +245,10 @@ function New-Panel($x, $y) {
   [void]$root.Children.Add($b)
   $sp
 }
-$leftPanel = New-Panel ($W - 470 * $k) (90 * $k)
-$rightPanel = New-Panel ($W - 470 * $k) (420 * $k)
+. (Join-Path $PSScriptRoot 'desktop-widgets.ps1')   # the widgets: chat, agents live, System, thoughts (make $leftPanel / $rightPanel)
 function Fill-Panel($sp, $titleText, $rows) {
   $sp.Children.Clear()
-  $t = Text $titleText.ToUpper() (19 * $k) $hot 'Bold'; $t.Margin = New-Object System.Windows.Thickness 0, 0, 0, (10 * $k)
-  [void]$sp.Children.Add($t)
+  if ($titleText) { $t = Text $titleText.ToUpper() (19 * $k) $hot 'Bold'; $t.Margin = New-Object System.Windows.Thickness 0, 0, 0, (10 * $k); [void]$sp.Children.Add($t) }
   foreach ($row in $rows) {
     $p = ([string]$row).Split('|')
     $line = New-Object System.Windows.Controls.DockPanel; $line.Margin = New-Object System.Windows.Thickness 0, (4 * $k), 0, 0
@@ -256,8 +277,8 @@ function Update-Info {
     $i = Get-Content -LiteralPath $InfoFile -Raw -Encoding UTF8 | ConvertFrom-Json
     $title.Text = ([string]$i.title).ToUpper()
     if (-not $script:openGroup) { $sub.Text = ([string]$i.subtitle).ToUpper() }
-    Fill-Panel $leftPanel ([string]$i.left.title) @($i.left.rows)
-    Fill-Panel $rightPanel ([string]$i.right.title) @($i.right.rows)
+    Fill-Panel $leftPanel '' @($i.left.rows)
+    if ($rightPanel) { Fill-Panel $rightPanel '' @($i.right.rows) }
   } catch { }
 }
 
@@ -313,15 +334,18 @@ function Show-Orbit {
   $orbit.Visibility = 'Visible'
 }
 
-function Start-Item($item, $el) {
-  try {
-    if ($item.Kind -eq 'shell') { Start-Process explorer.exe $item.Path }
-    else { Start-Process -FilePath $item.Path }
-    $sub.Text = "STARTING $($item.Name.ToUpper())"
-  } catch { $sub.Text = "COULD NOT OPEN $($item.Name.ToUpper())" }
-  $fl = Anim 1.35 1.0 0.5
-  $el.RenderTransform.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $fl); $el.RenderTransform.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $fl)
+function Start-Item($item, $scale) {
+  # $scale: the tile's ScaleTransform, for a short flash
+  if ($scale) { $fl = Anim 1.35 1.0 0.5; $scale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $fl); $scale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $fl) }
+  # folders open inside the theme
+  $folder = ''
+  if ($item.Kind -eq 'shell') { $folder = $item.Target }
+  elseif ($item.IsDir) { $folder = if ($item.Target -and (Test-Path -LiteralPath $item.Target -PathType Container)) { $item.Target } else { $item.Path } }
+  if ($folder) { Open-Folder $folder; return }
+  if ($item.Kind -eq 'shell') { Open-InApp explorer.exe $item.Name $item.Path } else { Open-InApp $item.Path $item.Name }
 }
+. (Join-Path $PSScriptRoot 'desktop-folders.ps1')   # Open-Folder: a folder's contents, inside the theme
+. (Join-Path $PSScriptRoot 'desktop-frames.ps1')    # Open-InApp: starts an app and frames its window in the theme
 
 function Open-Group($g) {
   $script:openGroup = $g
@@ -368,7 +392,7 @@ function Open-Group($g) {
       Place $tile $x $y
       $tile.Add_MouseEnter({ param($s) $s.Children[0].Stroke = Brush 255 $hot; Glow $s 26 255 })
       $tile.Add_MouseLeave({ param($s) $s.Children[0].Stroke = Brush 190; $s.Effect = $null })
-      $tile.Add_MouseLeftButtonUp({ param($s, $e) Start-Item $s.Tag $s.RenderTransform.Children[0]; $e.Handled = $true })
+      $tile.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; Start-Item $s.Tag $s.RenderTransform.Children[0] })
       [void]$unfold.Children.Add($tile)
     }
   }
@@ -383,16 +407,24 @@ function Close-Group {
   if ($sub.Text -like '*CLICK THE CORE*') { $sub.Text = 'SYSTEMS ONLINE' }
   Show-Orbit
 }
-$core.Add_MouseLeftButtonUp({ param($s, $e) Close-Group; $e.Handled = $true })
-$win.Add_MouseRightButtonUp({ Close-Group })
-$win.Add_MouseLeftButtonUp({ param($s, $e) if ($e.OriginalSource -eq $win -or $e.OriginalSource -eq $root -or $e.OriginalSource -eq $gridRect) { Close-Group } })
-$win.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Escape') { Close-Group } })
+$core.Add_MouseLeftButtonUp({ param($s, $e) if ($script:folderOpen) { Close-Folder } else { Close-Group }; $e.Handled = $true })
+$win.Add_MouseRightButtonUp({ param($s, $e) if ($e.OriginalSource -is [System.Windows.Controls.TextBox] -or (In-Widget $e.OriginalSource)) { return }; if ($script:folderOpen) { Close-Folder } else { Close-Group } })
+$win.Add_MouseLeftButtonUp({ param($s, $e) if ($e.OriginalSource -eq $win -or $e.OriginalSource -eq $root -or $e.OriginalSource -eq $gridRect) { if ($script:folderOpen) { Close-Folder } else { Close-Group } } })
+$win.Add_KeyDown({ param($s, $e)
+  if ($e.OriginalSource -is [System.Windows.Controls.TextBox]) { return }
+  if ($e.Key -eq 'Escape') { if ($script:folderOpen) { Close-Folder } else { Close-Group } }
+  elseif ($e.Key -eq 'Back' -and $script:folderOpen) { Folder-Up }
+  elseif ($e.Key -eq 'Space' -and $script:previewOpen) { Toggle-Media }
+})
+# a mistake in one click never closes the theme: it is noted and the theme carries on
+$win.Dispatcher.Add_UnhandledException({ param($s, $e) $e.Handled = $true; try { $sub.Text = 'SOMETHING WENT WRONG THERE · ' + $e.Exception.Message.ToUpper().Substring(0, [Math]::Min(60, $e.Exception.Message.Length)) } catch { } })
 
 # ---------- staying at the back, like the desktop ----------
 $win.Add_SourceInitialized({
   $h = (New-Object System.Windows.Interop.WindowInteropHelper $win).Handle
+  $script:themeHwnd = $h
   $ex = [Desk.Win]::GetWindowLong($h, -20)
-  [void][Desk.Win]::SetWindowLong($h, -20, ($ex -bor 0x80 -bor 0x08000000))  # tool window (not in Alt+Tab), never takes the focus
+  [void][Desk.Win]::SetWindowLong($h, -20, ($ex -bor 0x80))  # a tool window (not in Alt+Tab); it takes the keyboard only when you click into it
   [void][Desk.Win]::SetWindowPos($h, [IntPtr]1, 0, 0, 0, 0, 0x13)            # to the bottom
   $src = [System.Windows.Interop.HwndSource]::FromHwnd($h)
   $src.AddHook([System.Windows.Interop.HwndSourceHook]{
@@ -409,17 +441,31 @@ $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(2)
 $timer.Add_Tick({
   Update-Info
+  Update-Widgets
   if ($ServerPid -and -not (Get-Process -Id $ServerPid -ErrorAction SilentlyContinue)) { $win.Close() }
 })
 
 Show-Orbit
 Update-Info
+Start-Widgets
 if (-not $KeepIcons) { Show-DesktopIcons $false }
 $timer.Start()
+# testing: open a program from the theme after 3 s (its frame is checked from outside)
+if ($TestOpen) { $to = New-Object System.Windows.Threading.DispatcherTimer; $to.Interval = [TimeSpan]::FromSeconds(3); $to.Add_Tick({ $to.Stop(); Open-InApp $TestOpen 'Test app' }); $to.Start() }
 if ($Snapshot) {
-  $snap = New-Object System.Windows.Threading.DispatcherTimer; $snap.Interval = [TimeSpan]::FromSeconds(2.5); $script:snapStep = 0
+  $snap = New-Object System.Windows.Threading.DispatcherTimer; $snap.Interval = [TimeSpan]::FromSeconds($SnapshotWait); $script:snapStep = 0
   $snap.Add_Tick({
     if ($SnapshotGroup -and $script:snapStep -eq 0) { $script:snapStep = 1; $g = $groups | Where-Object Name -eq $SnapshotGroup | Select-Object -First 1; if ($g) { Open-Group $g }; return }
+    if ($SnapshotFolder -and $script:snapStep -eq 0) { $script:snapStep = 1; Open-Folder $SnapshotFolder; return }
+    if ($SnapshotLive -and $script:snapStep -eq 0) { $script:snapStep = 1; $pl = $SnapshotLive.Split('|'); $q.Enqueue('ev|' + (@{ type = 'live'; agentId = $pl[0]; state = $pl[1]; text = $pl[2]; since = [DateTime]::UtcNow.AddSeconds(-14).ToString('o') } | ConvertTo-Json -Compress)); return }
+    if ($SnapshotSay -and $script:snapStep -eq 0) { $script:snapStep = 1; $inputBox.Text = $SnapshotSay; Send-Chat; $snap.Interval = [TimeSpan]::FromSeconds($SnapshotSayWait); return }
+    if ($SnapshotClick -and $script:snapStep -eq 1) {
+      # a real click (the mouse's own event) on the open group's tile of that name
+      $script:snapStep = 2
+      $tile = @($unfold.Children) + @($fpWrap.Children) | Where-Object { $_.Tag.Name -eq $SnapshotClick } | Select-Object -First 1
+      if ($tile) { $ev = New-Object System.Windows.Input.MouseButtonEventArgs ([System.Windows.Input.Mouse]::PrimaryDevice), 0, ([System.Windows.Input.MouseButton]::Left); $ev.RoutedEvent = [System.Windows.UIElement]::MouseLeftButtonUpEvent; $tile.RaiseEvent($ev) }
+      return
+    }
     $snap.Stop()
     $dpi = [System.Windows.Media.VisualTreeHelper]::GetDpi($win)
     $rtb = New-Object System.Windows.Media.Imaging.RenderTargetBitmap ([int]($W)), ([int]($H)), 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
@@ -430,4 +476,4 @@ if ($Snapshot) {
   })
   $snap.Start()
 }
-try { [void]$win.ShowDialog() } finally { Show-DesktopIcons $true }
+try { [void]$win.ShowDialog() } finally { Stop-Widgets; Show-DesktopIcons $true }

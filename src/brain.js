@@ -367,7 +367,35 @@ function historyMessages(a, pub) {
  * onDelta streams visible text; onEvent gets { type: 'note' | 'asking' | 'answered' | 'agents' }.
  * Returns { text, interrupted }.
  */
-export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, from, image, source, approve, browserAllowed, routine, tier, parentUsage, extraUsage, job, chain, pub, steer } = {}) {
+// ---------- live: what each agent is doing right now (for the desktop theme's Agents widget) ----------
+const liveListeners = new Set();
+const liveNow = new Map(); // agentId -> { state, text, since, from }
+export function onLive(fn) { liveListeners.add(fn); return () => liveListeners.delete(fn); }
+export function liveState() { return Object.fromEntries(liveNow); }
+function live(agentId, state, text = '', from = '') {
+  const prev = liveNow.get(agentId);
+  const v = { state, text, from: from || prev?.from || '', since: new Date().toISOString() };
+  if (state === 'ready') liveNow.delete(agentId); else liveNow.set(agentId, v);
+  for (const fn of liveListeners) { try { fn({ agentId, ...v }); } catch { /* a listener's own problem */ } }
+}
+const LIVE_WORDS = [
+  [/^browser_open$/, 'Opening a web page'], [/^browser_(click|do)$/, 'Working in the browser'], [/^browser_type$/, 'Typing in the browser'],
+  [/^browser_/, 'Using the browser'], [/^web_search$/, 'Searching the web'], [/^read_webpage$/, 'Reading a web page'],
+  [/^ask_agent$/, 'Asking the team'], [/^look_at_screen$/, 'Looking at your screen'], [/^app$/, 'Using an app on your PC'],
+  [/(email|mail|inbox)/, 'Checking email'], [/(remember|memory|recall|forget)/, 'Going through memory'], [/remind/, 'Setting a reminder'],
+  [/routine/, 'Planning a routine'], [/discord/, 'On Discord'], [/(music|song|play)/, 'Playing music'], [/(file|folder|workspace)/, 'Working with files'],
+  [/(pc|system)_?/, 'Checking the PC'],
+];
+export function liveWords(tool) { for (const [re, w] of LIVE_WORDS) if (re.test(tool)) return w; return String(tool).replace(/_/g, ' '); }
+
+export async function runTurn(agentId, userContent, opts = {}) {
+  live(agentId, 'thinking', opts.routine ? 'Running a routine' : opts.from ? 'Helping a teammate' : opts.pub ? 'Talking on Discord' : 'Thinking', opts.from ? String(opts.from) : '');
+  const onEvent = (ev) => { if (ev?.type === 'working' && ev.tool) live(agentId, 'working', liveWords(ev.tool)); opts.onEvent?.(ev); };
+  const onDelta = (d) => { if (liveNow.get(agentId)?.state !== 'replying' && String(d).trim()) live(agentId, 'replying', 'Writing a reply'); opts.onDelta?.(d); };
+  try { return await runTurnInner(agentId, userContent, { ...opts, onEvent, onDelta }); } finally { live(agentId, 'ready'); }
+}
+
+async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, from, image, source, approve, browserAllowed, routine, tier, parentUsage, extraUsage, job, chain, pub, steer } = {}) {
   const agent = store.getAgent(agentId);
   if (!agent) throw new Error('No such agent');
   const userText = String(userContent).replace(/^\[(What you can see|Chris showed you something)[\s\S]*?\]\n\n/, '');
@@ -485,6 +513,7 @@ export async function runTurn(agentId, userContent, { signal, onDelta, onEvent, 
       messages.push(step); steps.push(step);
       // Several agents asked in the same step work at the same time (taking turns, 3 at once).
       const parallel = toolCalls.length > 1 && toolCalls.every((c) => c.function.name === 'ask_agent');
+      if (parallel) onEvent?.({ type: 'working', tool: 'ask_agent' });
       const done = parallel ? await Promise.all(toolCalls.map((c) => runTool(agent, c, ctx))) : null;
       for (const [i, call] of toolCalls.entries()) {
         if (!done) onEvent?.({ type: 'working', tool: call.function.name });

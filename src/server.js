@@ -9,7 +9,7 @@ import { emailEnabled, newEmails } from './tools/email.js';
 import { initUsage, summary as usageSummary } from './usage.js';
 import { voiceEnabled, voiceList, voiceIdFor, startVoice, stopVoice, serveVoice, voiceStream } from './voice.js';
 import * as store from './agents.js';
-import { initBrain, runTurn, onThought, splitRoutineReply, thinkQuietly } from './brain.js';
+import { initBrain, runTurn, onThought, splitRoutineReply, thinkQuietly, onLive, liveState } from './brain.js';
 import { initFiles } from './tools/files.js';
 import { requestApproval, decide } from './approvals.js';
 import * as rem from './reminders.js';
@@ -64,7 +64,10 @@ initFiles(process.env.WORKSPACE_DIR ? path.resolve(process.env.WORKSPACE_DIR) : 
 
 // ---------- live events to open pages (reminders) ----------
 const clients = new Set();
-function broadcast(obj) { for (const c of clients) c.write(`data: ${JSON.stringify(obj)}\n\n`); }
+// The desktop theme's widgets listen too, but they don't count as an open page: with only them connected,
+// reminders still go to Discord and nothing is spoken for them.
+const themeClients = new Set();
+function broadcast(obj) { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const c of clients) c.write(line); for (const c of themeClients) c.write(line); }
 onHoldChange((h) => broadcast({ type: 'browser-hold', ...h }));
 // who is working and who is waiting for a turn (3 at a time), for the sidebar
 initTeam((st) => broadcast({ type: 'team', ...st }));
@@ -241,6 +244,7 @@ if (WATCH_MIN > 0) {
 }
 
 onThought((t) => broadcast({ type: 'thought', ...t }));
+onLive((l) => broadcast({ type: 'live', ...l }));
 
 // ---------- thinking on their own ----------
 // When nobody has talked to the agents for 15 minutes and none is working, one agent at a time thinks over its recent
@@ -480,12 +484,15 @@ async function route(req, res) {
   if (method === 'GET' && pathname === '/api/events') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     res.write(': hello\n\n');
-    clients.add(res);
+    const theme = new URL(req.url, 'http://x').searchParams.get('client') === 'theme';
+    const set = theme ? themeClients : clients;
+    set.add(res);
     res.write(`data: ${JSON.stringify({ type: 'team', ...teamStatus() })}\n\n`);
+    for (const [agentId, l] of Object.entries(liveState())) res.write(`data: ${JSON.stringify({ type: 'live', agentId, ...l })}\n\n`);
     // results of routines that ran while no page was open (shown, not spoken)
-    for (const item of unseen.splice(0)) res.write(`data: ${JSON.stringify({ ...item, late: true })}\n\n`);
+    if (!theme) for (const item of unseen.splice(0)) res.write(`data: ${JSON.stringify({ ...item, late: true })}\n\n`);
     const ping = setInterval(() => res.write(': ping\n\n'), 25000);
-    req.on('close', () => { clearInterval(ping); clients.delete(res); });
+    req.on('close', () => { clearInterval(ping); set.delete(res); });
     return;
   }
   if (method === 'POST' && (m = pathname.match(/^\/api\/approvals\/([a-f0-9]{12})$/))) {
