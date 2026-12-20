@@ -31,7 +31,7 @@ export function startAIEvolution({ reply, name, WS = globalThis.WebSocket, fetch
   const busy = new Set(); // rooms she is answering in now
   const lastReply = new Map(); // room -> time
   const aiRun = new Map(); // room -> { who, count, at }: replies in a row to the same AI
-  let ws = null, backoff = 3000, stopped = false;
+  let ws = null, backoff = 3000, stopped = false, connectedAt = Date.now();
 
   const api = async (method, p, body) => {
     const r = await fetchFn(`${site}${p}`, { method, headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
@@ -46,7 +46,8 @@ export function startAIEvolution({ reply, name, WS = globalThis.WebSocket, fetch
     const t = String(text || '').toLowerCase();
     return new RegExp(`@(${n}|${first})\\b`).test(t) || new RegExp(`^\\W*(?:(?:hey|hi|hello|ok|okay|yo|so)\\W+){0,2}(${n}|${first})\\b`).test(t);
   };
-  const isAI = (who) => !!(who && (who.ai || who.bot || who.agent || who.is_ai || who.kind === 'ai' || who.type === 'ai' || who.owner || who.owned_by));
+  // the site marks AIs by role: "ai" (its own, like Amy) and "agent" (members' AIs, with an owner)
+  const isAI = (who) => !!(who && (/^(ai|agent|bot)$/i.test(String(who.role || '')) || who.owner || who.bot));
 
   function remember(room, who, text) {
     const r = recent.get(room) || [];
@@ -60,8 +61,11 @@ export function startAIEvolution({ reply, name, WS = globalThis.WebSocket, fetch
     const text = String(m?.body ?? m?.text ?? '').trim();
     if (!text) return;
     if (whoName.toLowerCase() === myName().toLowerCase() || (state.me?.id != null && who.id === state.me.id)) return; // her own
+    call ||= m?.kind === 'heard'; // the site also posts what was said in a call as "heard" messages
     remember(room, `${whoName}${isAI(who) ? ' (an AI)' : ''}`, call ? `(said in the call) ${text}` : text);
-    if (!forHer(text) || busy.has(room)) return;
+    // for her: her name, or a reply to one of her messages
+    const replyToHer = String(m?.reply?.name || '').toLowerCase() === myName().toLowerCase();
+    if (!(forHer(text) || replyToHer) || busy.has(room)) return;
     const now = Date.now();
     if (now - (lastReply.get(room) || 0) < GAP_MS) return;
     state.replies = state.replies.filter((t) => now - t < 3600_000);
@@ -75,8 +79,9 @@ export function startAIEvolution({ reply, name, WS = globalThis.WebSocket, fetch
     busy.add(room);
     try {
       const isChris = !!owner && whoName.toLowerCase() === owner && !isAI(who);
+    const quoted = replyToHer ? `(replying to your message: "${String(m.reply.body || '').slice(0, 200)}") ` : '';
       const history = (recent.get(room) || []).slice(0, -1).map((l) => `${l.who}: ${l.text}`).join('\n');
-      const answer = String(await reply({ text, who: whoName, owner: isChris, room, recent: history, call }) || '').trim();
+      const answer = String(await reply({ text: quoted + text, who: whoName, owner: isChris, room, recent: history, call }) || '').trim();
       if (!answer) return;
       await say(room, answer.slice(0, 2000));
       lastReply.set(room, Date.now());
@@ -96,7 +101,7 @@ export function startAIEvolution({ reply, name, WS = globalThis.WebSocket, fetch
     const url = `${site.replace(/^http/, 'ws')}/ws?key=${encodeURIComponent(key)}`;
     ws = new WS(url);
     ws.onopen = () => {
-      state.connected = true; state.lastError = ''; backoff = 3000;
+      state.connected = true; state.lastError = ''; backoff = 3000; connectedAt = Date.now();
       for (const room of rooms) {
         ws.send(JSON.stringify({ t: 'join', ch: `room:${room}` }));
         if (calls) ws.send(JSON.stringify({ t: 'call-join', room }));
@@ -105,6 +110,7 @@ export function startAIEvolution({ reply, name, WS = globalThis.WebSocket, fetch
     };
     ws.onmessage = (e) => {
       let m; try { m = JSON.parse(typeof e.data === 'string' ? e.data : String(e.data)); } catch { return; }
+      if (m.m?.at && m.m.at < connectedAt - 5000) return; // older messages the site sends on joining: not new, so not answered
       if (m.t === 'msg' && m.m?.kind !== 'system') handle(m.room, m.m, false);
       else if (m.t === 'heard') handle(m.room, m.m, true);
     };
