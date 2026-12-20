@@ -543,6 +543,15 @@ async function route(req, res) {
     if (method === 'DELETE' && (mm = sub.match(/^\/memory\/(\d+)$/))) return sendJson(res, 200, { ok: store.removeMemory(a.id, Number(mm[1])) });
     if (method === 'POST' && sub === '/clear') { store.clearChat(a.id); return sendJson(res, 200, { ok: true }); }
     if (method === 'POST' && sub === '/archive') { store.archiveAgent(a.id); return sendJson(res, 200, { ok: true }); }
+    if (method === 'DELETE' && sub === '') { // the Delete button: erased for good, with its routines and reminders
+      if (a.main) return sendJson(res, 400, { error: 'The main assistant cannot be deleted.' });
+      if (steering.get(a.id)?.working) return sendJson(res, 409, { error: `${a.name} is working right now. Stop it first, then delete.` });
+      for (const r of rt.listRoutines(a.id)) rt.deleteRoutine(r.id);
+      for (const r of rem.listReminders(a.id)) rem.cancelReminder(r.id);
+      const name = store.deleteAgent(a.id);
+      store.logActivity('main', 'agents', `Agent deleted: ${name}`);
+      return sendJson(res, 200, { ok: true });
+    }
     if (method === 'POST' && sub === '/think') { // think now (the 💭 button), instead of waiting for quiet time
       try { return sendJson(res, 200, (await thinkQuietly(a.id)) || { text: '' }); } catch (e) { return sendJson(res, 500, { error: e.message }); }
     }

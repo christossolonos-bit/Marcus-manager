@@ -668,8 +668,9 @@ async function loadAgents() {
     const b = document.createElement('button');
     b.className = 'agent' + (a.id === current ? ' active' : '') + (a.main ? ' main' : '');
     b.dataset.id = a.id;
-    b.innerHTML = `<span class="ic">${esc(a.icon)}</span><span><span class="nm">${esc(a.name)}</span><span class="jb">${esc(a.main ? 'Talks with you and runs your agents' : a.job)}</span></span>`;
-    b.onclick = () => selectAgent(a.id);
+    b.innerHTML = `<span class="ic">${esc(a.icon)}</span><span class="tx"><span class="nm">${esc(a.name)}</span><span class="jb">${esc(a.main ? 'Talks with you and runs your agents' : a.job)}</span></span>`
+      + (a.main ? '' : `<span class="del" role="button" title="Delete ${esc(a.name)}" aria-label="Delete ${esc(a.name)}">🗑</span>`);
+    b.onclick = (e) => { if (e.target.closest('.del')) { e.stopPropagation(); deleteAgent(a); } else selectAgent(a.id); };
     agentListEl.append(b);
   }
   // phone: a dropdown instead of the sidebar
@@ -728,7 +729,7 @@ $('newAgentBtn').onclick = () => {
 // ---------------- agent details drawer ----------------
 const d = {
   drawer: $('drawer'), title: $('dTitle'), form: $('dForm'), icon: $('dIcon'), name: $('dName'), job: $('dJob'),
-  sources: $('dSources'), rules: $('dRules'), voice: $('dVoice'), model: $('dModel'), askFirst: $('dAskFirst'), memory: $('dMemory'), memCount: $('dMemCount'), archive: $('dArchive'),
+  sources: $('dSources'), rules: $('dRules'), voice: $('dVoice'), model: $('dModel'), askFirst: $('dAskFirst'), memory: $('dMemory'), memCount: $('dMemCount'), archive: $('dArchive'), del: $('dDelete'),
 };
 let detail = null;
 
@@ -746,7 +747,7 @@ async function openDetails() {
   d.model.value = detail.model || def;
   d.askFirst.checked = !!detail.askFirst;
   d.askFirst.parentElement.hidden = !!detail.main;
-  d.archive.hidden = !!detail.main;
+  d.archive.hidden = !!detail.main; d.del.hidden = !!detail.main;
   d.memCount.textContent = `(${detail.memory.length})`;
   d.memory.innerHTML = detail.memory.length ? '' : '<li class="dim">Nothing saved yet.</li>';
   detail.memory.forEach((m, i) => {
@@ -952,6 +953,16 @@ d.form.onsubmit = async (e) => {
   await fetch(`/api/agents/${detail.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
   d.drawer.hidden = true; loadAgents();
 };
+/** Deletes an agent for good, after Chris confirms (the main assistant can't be deleted). */
+async function deleteAgent(a) {
+  if (!a || a.main) return;
+  if (!confirm(`Delete ${a.name} for good? Its chats, memory, rules, routines and reminders are erased and can't be brought back. (Archive keeps a copy instead.)`)) return;
+  const r = await fetch(`/api/agents/${a.id}`, { method: 'DELETE' });
+  if (!r.ok) { alert((await r.json().catch(() => ({}))).error || 'Could not delete that agent.'); return; }
+  if (detail?.id === a.id) d.drawer.hidden = true;
+  if (current === a.id) { await loadAgents(); selectAgent('main'); } else loadAgents();
+}
+d.del.onclick = () => deleteAgent(detail);
 d.archive.onclick = async () => {
   if (!confirm(`Archive ${detail.name}? It leaves the sidebar but is kept in data/agents/archive, not erased.`)) return;
   await fetch(`/api/agents/${detail.id}/archive`, { method: 'POST' });

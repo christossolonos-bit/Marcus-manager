@@ -201,6 +201,18 @@ export function archiveAgent(id) {
   cache.delete(id);
 }
 
+/** Deletes an agent for good: its file and its archived chats are erased (Chris presses Delete and confirms). */
+export function deleteAgent(id) {
+  const a = cache.get(id);
+  if (!a) throw new Error('No such agent');
+  if (a.main) throw new Error('The main assistant cannot be deleted');
+  fs.rmSync(path.join(DIR, `${id}.json`), { force: true });
+  const chats = new RegExp(`^${id.replace(/[^a-z0-9-]/g, '')}-chat-\\d+\\.json$`);
+  for (const f of fs.readdirSync(ARCHIVE)) if (chats.test(f)) fs.rmSync(path.join(ARCHIVE, f), { force: true });
+  cache.delete(id);
+  return a.name;
+}
+
 export function logActivity(id, tool, text, status = 'done') {
   const a = cache.get(id);
   if (!a) return;
