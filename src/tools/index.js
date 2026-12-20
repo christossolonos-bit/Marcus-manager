@@ -99,14 +99,10 @@ export const WORK_TOOLS = [
     name: { type: 'string', description: 'save/run/delete: the app routine\'s name' },
     steps: { type: 'number', description: 'save: only the last N steps' },
   }, ['action']),
-  fn('youtube_skip_ad', 'Skip YouTube video ads in your browser window. now: skip the ad playing now, when Chris says "skip the ad" (it waits up to 30 seconds for the Skip button to be ready, then presses it; never click a greyed-out Skip button yourself, the click goes through to the ad). ' +
-    'always_on: from now on skip every ad by itself whenever one shows, while the browser is open ("always skip ads", "skip ads whenever they come"). always_off: stop that. Ads with no Skip button can\'t be skipped; they end by themselves.', {
-    action: { type: 'string', enum: ['now', 'always_on', 'always_off'] },
-  }, ['action']),
   fn('web_routine', 'Browser routines: steps done in your browser window, saved under a name and done again later, like app routines. You CAN learn browser steps this way: when Chris asks you to record, remember, learn or save what you just did in the browser, use save. ' +
     'save: keep what was opened, clicked and typed in the browser in the last 15 minutes as a browser routine (name; steps: only the last N), when Chris says "save that as check my orders" right after you did it in the browser. ' +
     'run: do a saved browser routine again (name), when he says "do check my orders" or "run check my orders"; the items are found by what they say, so it works even when the page numbers change. routines: list them. delete: remove one (name). ' +
-    'A routine that doesn\'t start by opening a site runs on the page open then (e.g. "skip ad" = click the ad\'s Skip button on whatever video is playing). Save only when Chris asks you to. Ask Chris for a name if he gave none. A routine that clicks something that sends, buys, posts or deletes asks him on a card every time.', {
+    'A routine that doesn\'t start by opening a site runs on the page open then (e.g. "like this video" on whatever video is open). Save only when Chris asks you to. Ask Chris for a name if he gave none. A routine that clicks something that sends, buys, posts or deletes asks him on a card every time.', {
     action: { type: 'string', enum: ['save', 'run', 'routines', 'delete'] },
     name: { type: 'string', description: 'save/run/delete: the browser routine\'s name' },
     steps: { type: 'number', description: 'save: only the last N steps' },
@@ -494,21 +490,6 @@ export async function runWorkTool(agent, name, args, ctx) {
       return { result: `"${r.title}" will run as soon as this reply is finished; its result appears in ${store.getAgent(r.agentId)?.name || 'its agent'}'s chat. Tell Chris that briefly.`, note: `🔁 Running now: ${r.title}` };
     }
     case 'web_routine': return runWebRoutine(agent, args, ctx, log);
-    case 'youtube_skip_ad': {
-      const action = String(args?.action || 'now');
-      if (action === 'always_off') { br.setAutoSkip(false); log('YouTube ads: no longer skipped by themselves', 'browser'); return { result: 'Done: ads are no longer skipped by themselves. Say "skip the ad" when one shows.', note: '⏭ Always skip ads: off' }; }
-      const summary = action === 'always_on' ? 'Skip every YouTube ad by itself whenever one shows' : 'Skip the YouTube ad';
-      if (!await permit(ctx, agent, { key: 'browser', category: 'browser', risky: false, canAlways: true, summary })) return refused(summary, ctx);
-      if (action === 'always_on') {
-        br.setAutoSkip(true);
-        log('YouTube ads: skipped by themselves from now on', 'browser');
-        const now = await br.skipYoutubeAd({ waitMs: 1000 }).catch(() => null);
-        return { result: `Done: from now on every YouTube ad in your browser window is skipped as soon as its Skip button is ready (also after a restart). Ads without a Skip button still play.${now && /Skipped/.test(now.text) ? ` ${now.text}` : ''}`, note: '⏭ Always skip ads: on' };
-      }
-      const r = await br.skipYoutubeAd({ signal: ctx.signal });
-      if (/Skipped/.test(r.text)) { log(`YouTube: ${r.text.split('.')[0]}`, 'browser'); brr.rememberBrowserStep({ op: 'skip_ad' }); }
-      return { result: r.text, note: /Skipped/.test(r.text) ? '⏭ Skipped the ad' : null };
-    }
     case 'app': return ['buttons', 'read', 'press', 'fill', 'run'].includes(String(args?.action)) ? whileLooking(() => runAppTool(agent, args, ctx, log)) : runAppTool(agent, args, ctx, log);
     case 'look_at_screen': {
       const summary = 'Look at your screen';
@@ -739,8 +720,6 @@ async function runBrowserTool(agent, name, args, ctx, log) {
       const label = i.label || i.href || `item ${args.item}`;
       const risky = RISKY_WORDS.test(i.label) || (i.inForm && (i.type === 'submit' || (i.tag === 'button' && !i.type)) && !i.searchForm);
       const page = await br.look().catch(() => null);
-      // a YouTube ad's Skip button: pressed only once it is really ready (a greyed one passes the click to the ad)
-      if (page && /youtube\.com/.test(page.url) && /^skip( ad| ads)?$/i.test(label.trim())) return runWorkTool(agent, 'youtube_skip_ad', { action: 'now' }, ctx);
       const summary = `Click "${label.slice(0, 60)}"${page ? ` on ${host(page.url)}` : ''}`;
       if (!await ok(summary, risky, risky ? 'This button may send, buy, submit or change something, so it needs your OK every time. You can watch the browser window.' : '')) return refused(summary, ctx);
       const p = await br.click(args.item);
