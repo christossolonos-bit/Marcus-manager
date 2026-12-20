@@ -4,6 +4,8 @@
 //  - Leaves by herself when nobody is left in the channel.
 //  - While she speaks, only words that start with her name stop her ("Luna, stop" / "Luna, wait, …"); noise, coughs
 //    and people talking to each other never do.
+//  - Chris can end the call by voice ("Luna, good night": she says goodbye and leaves) or pass it to another agent
+//    ("let me talk to Jarvis" / "Jarvis, …"): that agent then answers in the call, to its own name and with its own voice.
 import {
   joinVoiceChannel, createAudioPlayer, createAudioResource, entersState,
   AudioPlayerStatus, VoiceConnectionStatus, EndBehaviorType, NoSubscriberBehavior, StreamType,
@@ -13,6 +15,7 @@ import * as dc from './discord.js';
 import { hear, loudness } from './hearing.js';
 import { voicePieces } from './voice.js';
 import { findSong, findStation, searchStations, openTrack, describe } from './music.js';
+import { isGoodbye, handOver, spokenNames, replyIsGoodbye } from '../public/voicechat.js';
 
 const FRAME_MS = 20;               // Discord sends one Opus packet every 20 ms
 const SILENCE_MS = () => Number(process.env.VOICE_SILENCE_MS || 900);      // pause that ends a sentence
@@ -23,7 +26,7 @@ const HEAR_PER_MIN = () => Number(process.env.HEARING_PER_MIN || 30); // speech-
 const REMEMBER_MS = 10 * 60 * 1000; // the call's transcript keeps the last 10 minutes
 
 const sessions = new Map(); // guildId -> Session
-let nameOf = () => 'Luna', replyFn = null, voiceFor = null;
+let nameOf = () => 'Luna', replyFn = null, voiceFor = null, agentList = () => [], firstAgent = () => 'luna';
 let isWorking = () => false, steerFn = () => false, clipFor = async () => null;
 
 /**
@@ -31,8 +34,10 @@ let isWorking = () => false, steerFn = () => false, clipFor = async () => null;
  *   people: names of everyone in the call; recent: what was said lately ("Name: words" lines)
  * speak(text, signal) -> Ogg Opus stream (one Fish request)
  */
-export function initDiscordVoice({ name, reply, speak, working, steer, clip }) {
+export function initDiscordVoice({ name, reply, speak, working, steer, clip, agents, agent }) {
   nameOf = typeof name === 'function' ? name : () => name; replyFn = reply; voiceFor = speak;
+  if (agents) agentList = agents;
+  if (agent) firstAgent = typeof agent === 'function' ? agent : () => agent;
   if (working) isWorking = working;
   if (steer) steerFn = steer;
   if (clip) clipFor = clip;
@@ -71,13 +76,13 @@ export function callSummary() {
 export const voiceStatus = () => [...sessions.values()].map((s) => ({ guild: s.guild, channel: s.channelId, speaking: s.speaking, since: s.started }));
 
 // ---- wake word ----
-const ALIASES = { luna: ['luna', 'lunar', 'loona', 'luna\'s', 'lona', 'luma', 'looner', 'lunah', 'lunna', 'moona'] };
-const namesRe = () => (ALIASES[nameOf().toLowerCase()] || [nameOf().toLowerCase()]).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-/** Her name anywhere (used only for short "Luna, stop" commands). */
-function named(text) { return new RegExp(`\\b(${namesRe()})\\b`, 'i').test(text); }
-/** The sentence starts with her name ("Luna, …", also "Hey Luna, …" / "OK Luna …"): only then is it for her. */
-function startsWithName(text) {
-  return new RegExp(`^\\W*(?:(?:hey|hi|hello|ok|okay|oh|yo|so|um|uh|and)\\W+){0,2}(${namesRe()})\\b`, 'i').test(text);
+// the name the agent answering the call answers to (and what speech-to-text often hears instead)
+const namesRe = (id) => [...new Set([...spokenNames({ id, name: nameOf(id) }), "luna's"])].map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+/** Its name anywhere (used only for short "Luna, stop" commands). */
+function named(text, id) { return new RegExp(`\\b(${namesRe(id)})\\b`, 'i').test(text); }
+/** The sentence starts with its name ("Luna, …", also "Hey Luna, …" / "OK Luna …"): only then is it for it. */
+function startsWithName(text, id) {
+  return new RegExp(`^\\W*(?:(?:hey|hi|hello|ok|okay|oh|yo|so|um|uh|and)\\W+){0,2}(${namesRe(id)})\\b`, 'i').test(text);
 }
 const STOP = /\b(stop|quiet|shush|shut up|enough|be quiet)\b/i;
 
@@ -97,7 +102,7 @@ async function command({ text, owner, user, guild, channel }) {
   if (!vc) return 'Join a voice channel first, then ask me again, and I\'ll come to that one.';
   if (sessions.get(guild)?.channelId === vc) return "I'm already here with you. 🎧";
   await join(guild, vc, channel);
-  return `I'm in! Say "${nameOf()}" when you want me, and I'll answer. 🎧`;
+  return `I'm in! Say "${nameOf(firstAgent())}" when you want me, and I'll answer. 🎧`;
 }
 
 export async function join(guild, channelId, textChannel) {
@@ -118,6 +123,9 @@ export async function join(guild, channelId, textChannel) {
 class Session {
   constructor(connection, guild, channelId, textChannel) {
     Object.assign(this, { connection, guild, channelId, textChannel, started: Date.now() });
+    this.agentId = firstAgent();      // the agent answering in the call (Chris can pass it to another one)
+    this.leaveAfter = false;          // "good night": leave once the goodbye has been said
+    this.switchAfter = null;          // an agent passed the call on: switch once it has finished speaking
     this.listening = new Set();
     this.queue = Promise.resolve();   // one reply at a time, in order
     this.talkingTo = null;            // user id she is answering
@@ -193,28 +201,40 @@ class Session {
 
   async heard(userId, audio, at) {
     const text = await hear(audio);
-    if (!text) return;
-    const owner = dc.isOwner(userId);
-    const who = await dc.memberName(this.guild, userId);
+    if (text) return this.heardText(userId, text, at);
+  }
+
+  async heardText(userId, text, at, owner = dc.isOwner(userId), who) {
+    who ||= await dc.memberName(this.guild, userId);
     this.note(owner ? `${who} (Chris)` : who, text, at); // she listens to everything, and answers only when called
     // "Luna, turn off the radio" / "Luna, stop the music": stopped at once, no need to think about it
-    if (named(text) && this.music.current && text.split(/\s+/).length <= 8 &&
+    if (named(text, this.agentId) && this.music.current && text.split(/\s+/).length <= 8 &&
         /\b(stop|turn (it )?off|switch (it )?off|shut (it )?off|kill)\b/i.test(text) && /\b(radio|music|song|station|playing)\b/i.test(text)) {
       if (this.speaking || this.abort) this.interrupt();
       this.stopMusic();
       console.log('[voice-call] music stopped by voice');
       return;
     }
-    if (named(text) && STOP.test(text) && text.split(/\s+/).length <= 6) {
+    if (named(text, this.agentId) && STOP.test(text) && text.split(/\s+/).length <= 6) {
       // "Luna, stop": stops her talking; when she isn't talking (or it's about the music), it stops the music
       const busy = this.speaking || this.abort;
       if (busy) this.interrupt();
       if (this.music.current && (!busy || /\b(music|song|radio|playing)\b/i.test(text))) this.stopMusic();
       return;
     }
-    if (!startsWithName(text)) return; // only sentences that start with her name are for her
+    // Chris passes the call to another agent: "let me talk to Jarvis", "Jarvis, check my email"
+    const to = owner ? handOver(text, agentList(), this.agentId) : null;
+    if (to) {
+      if (this.speaking || this.abort) this.interrupt();
+      console.log(`[voice-call] Chris passed the call to ${to.name}`);
+      this.queue = this.queue.then(() => this.switchTo(to.agentId, to.rest, userId, who)).catch((e) => console.warn('[voice-call] hand-over:', e.message));
+      return;
+    }
+    if (!startsWithName(text, this.agentId)) return; // only sentences that start with its name are for it
+    // "Luna, good night": she says goodbye, then leaves the call
+    if (owner && isGoodbye(text, agentList())) this.leaveAfter = true;
     // Chris while she works on a task ("Luna, the other one"): a correction; she keeps working.
-    if (owner && isWorking() && steerFn(text)) {
+    if (owner && isWorking(this.agentId) && steerFn(text, this.agentId)) {
       if (this.speaking) this.player.stop(true); // a short update was playing
       console.log('[voice-call] Chris corrected the task');
       return;
@@ -226,12 +246,25 @@ class Session {
       if (dc.publicTurn(userId) !== 'ok') return;
     }
     if (this.speaking || this.abort) this.interrupt(); // "Luna, wait, …" while she talks: stop and answer the new one
-    console.log(`[voice-call] ${owner ? 'Chris' : 'someone'} spoke to ${nameOf()} (${text.length} chars)`);
+    console.log(`[voice-call] ${owner ? 'Chris' : 'someone'} spoke to ${nameOf(this.agentId)} (${text.length} chars)`);
     this.queue = this.queue.then(() => this.answer({ text, owner, who, userId })).catch((e) => console.warn('[voice-call] reply:', e.message));
   }
 
   async answer(turn) {
     try { await this.answerNow(turn); } finally { this.abort = null; } // null = not thinking or speaking
+    if (!sessions.has(this.guild)) return;
+    if (this.switchAfter) { const id = this.switchAfter; this.switchAfter = null; this.leaveAfter = false; return this.switchTo(id, '', turn.userId, turn.who); }
+    if (this.leaveAfter) { this.leaveAfter = false; console.log('[voice-call] Chris said goodbye'); setTimeout(() => this.destroy(), 600); }
+  }
+
+  /** Another agent answers in the call from now on (to its own name, with its own voice); it greets Chris. */
+  async switchTo(agentId, rest, userId, who) {
+    if (!sessions.has(this.guild)) return;
+    const from = nameOf(this.agentId);
+    this.agentId = agentId;
+    this.note('(call)', `${from} passed the call to ${nameOf(agentId)}`);
+    const text = rest || `[Chris switched the call over to you from ${from}. Greet him in one short, natural sentence; he talks to you now by starting with your name.]`;
+    return this.answer({ text, owner: true, who, userId });
   }
 
   async answerNow({ text, owner, who, userId }) {
@@ -243,9 +276,11 @@ class Session {
       .map((l) => `${l.who}: ${l.text}`).join('\n').slice(-2500);
     const said = { last: '', at: 0, count: 0 };
     const onWorking = (tool) => this.progress(tool, said, abort.signal);
-    const reply = await replyFn({ text, owner, who, user: userId, guild: this.guild, signal: abort.signal, people: await this.people(), recent, onWorking });
+    const onVoice = (ev) => { if (!owner) return; if (ev.action === 'end') this.leaveAfter = true; else if (ev.action === 'switch' && ev.agentId) this.switchAfter = ev.agentId; };
+    const reply = await replyFn({ text, owner, who, user: userId, guild: this.guild, signal: abort.signal, people: await this.people(), recent, onWorking, agentId: this.agentId, onVoice });
     if (!reply || abort.signal.aborted || !sessions.has(this.guild)) return;
-    this.note(nameOf(), reply);
+    if (owner && !this.switchAfter && replyIsGoodbye(reply, text.replace(/^\W*(?:(?:hey|hi|hello|ok|okay|oh|yo|so|um|uh|and)\W+){0,2}\w+\W+/i, ''))) this.leaveAfter = true; // it said goodbye to Chris: it leaves after saying it
+    this.note(nameOf(this.agentId), reply);
     // The first sentence is voiced on its own so she starts talking sooner; the next piece is fetched
     // while she says it (2 Fish requests for a longer reply, 1 for a short one).
     const pieces = voicePieces(reply);
@@ -254,7 +289,7 @@ class Session {
   }
 
   async speakPieces(pieces, abort) {
-    const fetchPiece = (t) => voiceFor(t, abort.signal).catch((e) => { if (!abort.signal.aborted) console.warn('[voice-call] voice:', e.message); return null; });
+    const fetchPiece = (t) => voiceFor(t, abort.signal, this.agentId).catch((e) => { if (!abort.signal.aborted) console.warn('[voice-call] voice:', e.message); return null; });
     let nextStream = fetchPiece(pieces[0]);
     for (let i = 0; i < pieces.length; i++) {
       const stream = await nextStream;
@@ -274,7 +309,7 @@ class Session {
     const now = Date.now();
     if (said.count >= 6 || said.last === tool || now - said.at < 6000 || this.speaking || this.musicOn()) return; // not over music
     said.last = tool; said.at = now; said.count++;
-    const buf = await clipFor(tool);
+    const buf = await clipFor(tool, this.agentId);
     if (!buf || signal.aborted || this.speaking || !sessions.has(this.guild)) return;
     const { Readable } = await import('node:stream');
     this.toSpeech();
@@ -319,9 +354,9 @@ class Session {
     if (this.hearTimes.length >= HEAR_PER_MIN() && !dc.isOwner(userId)) return;
     this.hearTimes.push(at);
     const text = await hear(audio).catch(() => '');
-    if (text && this.speaking && startsWithName(text)) {
+    if (text && this.speaking && startsWithName(text, this.agentId)) {
       // while she works on a task only the update stops; what was said is handled when the sentence ends
-      if (isWorking()) { this.player.stop(true); return; }
+      if (isWorking(this.agentId)) { this.player.stop(true); return; }
       console.log('[voice-call] interrupted by name');
       this.interrupt();
     }
@@ -438,3 +473,6 @@ export function musicControl(action, volume) { // returns text, or a promise of 
         : 'Nothing is playing right now.';
   }
 }
+
+// for tests: a call session without a real Discord connection
+export const _forTests = { Session, sessions };

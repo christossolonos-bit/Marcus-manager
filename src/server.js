@@ -349,6 +349,9 @@ async function handleChat(req, res) {
   rem.acknowledge({ agentId: agent.id }); // talking to the agent answers its reminders
   const started = Date.now();
   let userContent = text || '(Chris shows you something without saying anything.)';
+  // the microphone was handed over to this agent: it greets him
+  const from = body.handover ? String(body.handover).slice(0, 40) : '';
+  if (from && !image) userContent = `[Chris switched the voice chat over to you from ${from}. Greet him in one short, natural sentence and ask what he needs.]`;
   let visionUse = null, voice = null, steer = null;
   try {
     if (image) {
@@ -393,6 +396,7 @@ async function handleChat(req, res) {
       steer,
       signal: abort.signal, image: !!image, source: image ? source : undefined,
       approve: (req) => requestApproval(req, send, abort.signal), cards: true,
+      voiceChat: body.heard || from ? 'page' : undefined, // he is talking through the microphone
       onDelta: (d) => { send({ type: 'delta', text: d }); voice?.push(d); announce(); if (d.trim()) say.spokeAt = Date.now(); },
       onEvent: (ev) => {
         if (ev.type === 'working') { sayProgress(ev.tool); send({ type: 'working', tool: ev.tool }); return; }
@@ -557,10 +561,12 @@ const server = http.createServer(async (req, res) => {
 // ---------- Discord ----------
 // Messages to the bot go to one agent (DISCORD_AGENT, default Luna). Chris (the bot's owner) gets the
 // full agent; anyone else gets a public version: web search only, no private memory or chats.
-async function discordReply({ text, pictures = [], owner, dm, who, channel, call, signal, people, recent, onWorking }) {
+async function discordReply({ text, pictures = [], owner, dm, who, channel, call, signal, people, recent, onWorking, agentId, onVoice }) {
   // Chris's own DMs go to Viktor (the main assistant), who can pass work to the other agents.
   // Servers and voice calls stay with the Discord agent (Luna).
-  const agent = dm && owner ? (store.findAgent(process.env.DISCORD_DM_AGENT || 'main') || store.getAgent('main'))
+  // In a call, Chris may have passed it to another agent (agentId).
+  const agent = call && agentId && store.getAgent(agentId) ? store.getAgent(agentId)
+    : dm && owner ? (store.findAgent(process.env.DISCORD_DM_AGENT || 'main') || store.getAgent('main'))
     : store.findAgent(process.env.DISCORD_AGENT || 'luna') || store.getAgent('main');
   // Chris writes while it is working on a task: a correction, not a new message.
   if (owner && text && !pictures.length) {
@@ -589,8 +595,9 @@ async function discordReply({ text, pictures = [], owner, dm, who, channel, call
       : `[Discord message from ${who}]`;
     const { text: reply } = await runTurn(agent.id, `${head}\n${userContent}`, {
       source: 'discord', approve: async () => 'away', signal, steer,
-      onEvent: (ev) => { if (ev.type === 'working') onWorking?.(ev.tool); },
+      onEvent: (ev) => { if (ev.type === 'working') onWorking?.(ev.tool); else if (ev.type === 'voice') onVoice?.(ev); },
       pub: owner ? undefined : { channel: call ? `voice:${call}` : channel, who },
+      voiceChat: call && owner ? 'call' : undefined, // Chris in a call: the agent can end it or pass it on
     });
     broadcast({ type: 'agents' });
     return reply;
@@ -626,13 +633,16 @@ server.listen(cfg.port, '127.0.0.1', () => {
     initDiscord(discordReply);
     // Voice calls: the same agent, heard with Nano Omni and speaking with her Fish voice.
     initDiscordVoice({
-      name: () => store.findAgent(a.id)?.name || a.name, // follows a rename
-      reply: ({ text, owner, who, guild, signal, people, recent, onWorking }) => discordReply({ text, owner, who, call: guild, signal, people, recent, onWorking }),
-      speak: (text, signal) => fishOpusStream(text, voiceIdFor(store.findAgent(a.id)?.voice), signal),
-      // while she works on a task in the call: Chris's "Luna, …" is a correction, and short updates are spoken
-      working: () => { const t = steering.get(a.id); return !!(t && t.working && !t.closed); },
-      steer: (text) => { const t = steering.get(a.id); if (!t || !t.working || t.closed) return false; t.inbox.push(text); return true; },
-      clip: (tool) => PROGRESS[tool] && voiceEnabled() ? progressClip(voiceIdFor(store.findAgent(a.id)?.voice), tool, 'opus').catch(() => null) : Promise.resolve(null),
+      // the call starts with this agent; Chris can pass it to another one ("let me talk to Jarvis")
+      agent: a.id,
+      agents: () => store.listAgents().map((x) => ({ id: x.id, name: x.name })),
+      name: (id) => store.getAgent(id || a.id)?.name || a.name, // follows a rename
+      reply: ({ text, owner, who, guild, signal, people, recent, onWorking, agentId, onVoice }) => discordReply({ text, owner, who, call: guild, signal, people, recent, onWorking, agentId, onVoice }),
+      speak: (text, signal, id) => fishOpusStream(text, voiceIdFor(store.getAgent(id || a.id)?.voice), signal),
+      // while it works on a task in the call: Chris's "Luna, …" is a correction, and short updates are spoken
+      working: (id = a.id) => { const t = steering.get(id); return !!(t && t.working && !t.closed); },
+      steer: (text, id = a.id) => { const t = steering.get(id); if (!t || !t.working || t.closed) return false; t.inbox.push(text); return true; },
+      clip: (tool, id) => PROGRESS[tool] && voiceEnabled() ? progressClip(voiceIdFor(store.getAgent(id || a.id)?.voice), tool, 'opus').catch(() => null) : Promise.resolve(null),
     });
   }
 });

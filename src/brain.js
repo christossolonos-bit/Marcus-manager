@@ -174,6 +174,14 @@ const MAIN_TOOLS = [
   }, ['agent']),
 ];
 
+// Only while Chris talks by voice (the page's microphone, or a Discord call): end the chat, or pass it to another agent.
+const VOICE_TOOLS = [
+  fn('end_voice_chat', 'Chris is talking to you by voice. Use this when he is clearly ending the conversation for now in words of his own ("I\'m off to bed", "that\'s it for today", "we\'re done"). Whenever you say good night or goodbye to Chris in a voice chat, use this too. Say a short, warm goodbye in your reply: after you have said it, the microphone turns off (in a Discord call, you leave the call). Not for a goodbye to someone else, or when he only mentions sleep or later.', {}),
+  fn('hand_over_voice', 'Pass the voice chat to another agent when Chris asks to talk to them ("can Luna take over", "I need Jarvis for this"). Say one short line in your reply, like "Here\'s Luna." Then that agent greets him and he talks with them. Not for asking an agent something yourself: that is ask_agent.', {
+    agent: { type: 'string', description: 'The agent\'s name or id' },
+  }, ['agent']),
+];
+
 const TEAM_TOOLS = [
   fn('ask_agent', 'Ask another agent to do part of the work that is its job, and get its answer. Pass on everything it needs. To ask several agents, call ask_agent several times in the same step: they work at the same time (at most 3 agents work at once; the rest take turns).', {
     agent: { type: 'string', description: 'Agent id or name' },
@@ -194,7 +202,7 @@ function parseArgs(call) {
 // "Ask before every action" (agent.askFirst): tools that only look change nothing and go ahead; tools that ask with
 // their own exact words (pressing a named button, opening a page, writing a file) ask there; everything else is
 // asked here, with what it is about to do.
-const LOOK_ONLY = new Set(['recall', 'action_log', 'list_files', 'list_reminders', 'list_routines', 'pc_status', 'browser_look', 'browser_tabs', 'find_radio_stations']);
+const LOOK_ONLY = new Set(['end_voice_chat', 'hand_over_voice', 'recall', 'action_log', 'list_files', 'list_reminders', 'list_routines', 'pc_status', 'browser_look', 'browser_tabs', 'find_radio_stations']);
 const ASKS_ITSELF = new Set(['youtube_skip_ad', 'web_routine', 'web_search', 'read_webpage', 'read_file', 'write_file', 'delete_file', 'set_reminder', 'look_at_screen', 'browser_open', 'browser_click', 'browser_type', 'browser_do']);
 function lookOnlyOrAsksItself(name, args) {
   if (LOOK_ONLY.has(name) || ASKS_ITSELF.has(name)) return true;
@@ -269,6 +277,19 @@ async function runToolInner(agent, call, ctx) {
   try {
     if (WORK_TOOL_NAMES.has(name)) return await runWorkTool(agent, name, args, ctx);
     switch (name) {
+      case 'end_voice_chat': {
+        if (!ctx.voiceChat) return { result: 'You are not in a voice chat with Chris right now.' };
+        ctx.onEvent?.({ type: 'voice', action: 'end' });
+        return { result: ctx.voiceChat === 'call' ? 'Done: you leave the call once you have said your goodbye. Say a short goodbye now.' : 'Done: the microphone turns off once you have said your goodbye. Say a short goodbye now.', note: '🎙 Ending the voice chat' };
+      }
+      case 'hand_over_voice': {
+        if (!ctx.voiceChat) return { result: 'You are not in a voice chat with Chris right now.' };
+        const to = store.findAgent(String(args.agent || ''));
+        if (!to) return { result: `There is no agent "${args.agent}". The agents: ${store.listAgents().map((a) => a.name).join(', ')}.` };
+        if (to.id === agent.id) return { result: 'That is you: you are already the one he is talking to.' };
+        ctx.onEvent?.({ type: 'voice', action: 'switch', agentId: to.id, name: to.name });
+        return { result: `Done: the voice chat passes to ${to.name} once you have finished speaking, and ${to.name} greets Chris. Say one short line now, like "Here's ${to.name}."`, note: `🎙 Handing over to ${to.icon} ${to.name}` };
+      }
       case 'action_log': return { result: actions.searchActions({ query: args.query, agent: args.agent, hours: args.hours, tz: cfg.timezone }), note: `📜 Looked in the action log${args.query ? `: ${String(args.query).slice(0, 40)}` : ''}` };
       case 'recall': {
         const r = await recall(agent, String(args.query || ''), { days: args.days });
@@ -457,7 +478,7 @@ export async function runTurn(agentId, userContent, opts = {}) {
   try { return await runTurnInner(agentId, userContent, { ...opts, onEvent, onDelta }); } finally { live(agentId, 'ready'); }
 }
 
-async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, from, image, source, approve, browserAllowed, routine, tier, parentUsage, extraUsage, job, chain, pub, steer, cards } = {}) {
+async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, from, image, source, approve, browserAllowed, routine, tier, parentUsage, extraUsage, job, chain, pub, steer, cards, voiceChat } = {}) {
   const agent = store.getAgent(agentId);
   if (!agent) throw new Error('No such agent');
   const userText = String(userContent).replace(/^\[(What you can see|Chris showed you something)[\s\S]*?\]\n\n/, '');
@@ -468,7 +489,8 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // Gmail (read-only): the main assistant and agents whose name or job is about email.
   const mail = emailEnabled() && (agent.main || /\b(e-?mails?|inbox|gmail|mail)\b/i.test(`${agent.name} ${agent.job}`)) ? EMAIL_TOOLS : [];
   const music = inCall() ? MUSIC_TOOLS : [];
-  const withTeam = [...all, ...mail, ...(discordReady() ? DISCORD_TOOLS : []), ...music, ...TEAM_TOOLS];
+  // voiceChat: 'page' (the microphone) or 'call' (Discord), only for Chris himself
+  const withTeam = [...all, ...mail, ...(discordReady() ? DISCORD_TOOLS : []), ...music, ...TEAM_TOOLS, ...(voiceChat && !pub && !from && !routine ? VOICE_TOOLS : [])];
   // pub: someone other than Chris (Discord). In a voice call they can only have music played;
   // in a text channel they get web search and reading pages.
   const pubCall = !!pub && String(pub.channel || '').startsWith('voice:');
@@ -497,7 +519,7 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   const who = pub ? `${pub.who || 'someone'} on Discord${String(pub.channel || '').startsWith('voice:') ? ' (voice call)' : ''}` : routine ? `routine "${routine.title}"` : from ? `${from} (on Chris's behalf)` : source === 'discord' ? 'Chris on Discord' : 'Chris on the page';
   let buttonList = null; // the last app button list shown in this reply (kept with it, so it's there after a reload)
   const sendEvent = (ev) => { if (ev?.type === 'buttons') buttonList = { title: ev.title, items: ev.items }; onEvent?.(ev); };
-  const ctx = { who, signal, onEvent: sendEvent, sources: [], changed: false, userText, direct: !from && !routine, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id], cards: !!cards }; // cards: approval cards can be shown (the page)
+  const ctx = { who, signal, onEvent: sendEvent, sources: [], changed: false, userText, direct: !from && !routine, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id], cards: !!cards, voiceChat }; // cards: approval cards can be shown (the page)
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
   const steps = [], notes = [];

@@ -1,4 +1,5 @@
 // Live assistant page: streaming chat, voice in/out with interruption, camera/screen/photo vision.
+import { isGoodbye, handOver, replyIsGoodbye } from './voicechat.js';
 const $ = (id) => document.getElementById(id);
 const els = {
   name: $('name'), status: $('status'), orb: $('orb'), messages: $('messages'), input: $('input'),
@@ -302,7 +303,7 @@ const voice = (() => {
     clearTimeout(timer); timer = null;
     const text = finals.trim(); finals = '';
     els.input.value = '';
-    if (text) send(text);
+    if (text) heardSaid(text);
   }
 
   rec.onstart = () => { running = true; };
@@ -461,7 +462,42 @@ function interrupt(reason) {
   if (reason) setStatus(reason);
 }
 
-async function send(text) {
+// ---------- talking by voice: "good night" turns the mic off, "let me talk to Luna" passes it to Luna ----------
+let micOffAfter = false, switchAfter = null; // done once the reply has been said
+async function heardSaid(text) {
+  if (pendingApproval) return send(text, { heard: true }); // "yes" / "no" for a card
+  const to = handOver(text, agents, current);
+  if (to && agents.some((a) => a.id === to.agentId)) return voiceTo(to.agentId, to.rest);
+  if (isGoodbye(text, agents)) micOffAfter = true; // the agent says goodbye, then the mic goes off
+  send(text, { heard: true });
+}
+// for testing without a microphone: open the page with ?voicetest and call heardSaid('good night') in the console
+if (new URLSearchParams(location.search).has('voicetest')) Object.assign(window, { heardSaid, voiceState: () => voice });
+async function voiceTo(id, rest = '') {
+  const from = agentOf(current).name;
+  switchAfter = null;
+  await selectAgent(id);
+  const note = addMessage('note', `🎙 You're talking to ${agentOf(id).icon} ${agentOf(id).name} now${voice.mode === 'handsfree' ? ' (the mic stays on)' : ''}.`);
+  note.classList.add('voice-note');
+  if (rest) send(rest, { heard: true });
+  else send(`(talking to ${agentOf(id).name} now)`, { heard: true, handover: from });
+}
+async function afterReply() {
+  if (!micOffAfter && !switchAfter) return;
+  // wait until the reply has been said out loud
+  for (let i = 0; i < 400 && (busy || tts.active()); i++) await new Promise((r) => setTimeout(r, 150));
+  if (busy) return; // a new message started: keep listening
+  if (switchAfter) { const id = switchAfter; switchAfter = null; micOffAfter = false; return voiceTo(id); }
+  micOffAfter = false;
+  if (voice.mode === 'handsfree') {
+    voice.setMode('off');
+    const n = addMessage('note', '🎙 Mic off. Press the microphone button when you want to talk again.');
+    n.classList.add('voice-note');
+    scrollDown(); setStatus('Mic off');
+  }
+}
+
+async function send(text, opts = {}) {
   text = (text ?? '').trim();
   if (pendingApproval) {
     const word = approvalWord(text);
@@ -493,7 +529,7 @@ async function send(text) {
   els.input.value = ''; autoGrow();
 
   addMessage('user', text || (source === 'screen' ? '(look at my screen)' : '(look)'),
-    { image: source === 'photo' ? image : null, tag: source && source !== 'photo' ? `👁 ${source}` : '' });
+    { image: source === 'photo' ? image : null, tag: opts.handover ? `🎙 from ${opts.handover}` : source && source !== 'photo' ? `👁 ${source}` : opts.heard ? '🎙' : '' });
   const bubble = addMessage('assistant', '');
   const body = bubble.querySelector('.body');
   body.classList.add('cursor');
@@ -506,7 +542,7 @@ async function send(text) {
   try {
     const res = await fetch('/api/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ agentId: current, text, image, source, voice: els.speakToggle.checked }), signal: myController.signal,
+      body: JSON.stringify({ agentId: current, text, image, source, voice: els.speakToggle.checked, heard: !!opts.heard, handover: opts.handover || undefined }), signal: myController.signal,
     });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Server error ${res.status}`);
 
@@ -565,6 +601,10 @@ async function send(text) {
             taskWorking = true;
             if (ev.tool.startsWith('browser_') && ev.tool !== 'browser_close') liveView.auto();
           }
+        } else if (ev.type === 'voice') {
+          // the agent ended the voice chat or passed it on: done after the reply is said
+          if (ev.action === 'end') micOffAfter = true;
+          else if (ev.action === 'switch' && ev.agentId) switchAfter = ev.agentId;
         } else if (ev.type === 'settings') {
           if (ev.browserSpeed) $('speedPick').value = ev.browserSpeed;
         } else if (ev.type === 'say') {
@@ -573,6 +613,8 @@ async function send(text) {
           if (controller === myController) { tts.play(ev.url, ev.id); setStatus('Speaking…'); }
         } else if (ev.type === 'done') {
           tts.flush();
+          // said by voice, and the agent answered with a goodbye: the talk is over, so the mic goes off after it
+          if (opts.heard && replyIsGoodbye(body.textContent, text)) micOffAfter = true;
           addUsageMeta(bubble, ev.usage, ev.ms);
         } else if (ev.type === 'error') throw new Error(ev.message);
       }
@@ -588,6 +630,7 @@ async function send(text) {
     body.classList.remove('cursor');
     // interrupt() already cleared controller; only a newer send() owns it otherwise
     if (controller === myController || controller === null) { controller = null; taskWorking = false; setBusy(false); }
+    if (controller === null) afterReply();
   }
 }
 
@@ -660,7 +703,8 @@ async function selectAgent(id) {
     if (!hist.length) showEmpty();
     for (const m of hist) {
       const tag = m.steer ? '↪ while working' : m.from ? `from ${m.from}` : m.image ? `👁 ${m.source || 'photo'}` : '';
-      const bubble = addMessage(m.role, m.content, { tag: m.reminder ? '⏰ reminder' : m.routine ? `🔁 ${m.routine}` : tag });
+      const handed = m.role === 'user' && /^\[Chris switched the voice chat over to you from ([^.]+)\./.exec(m.content || '');
+      const bubble = addMessage(m.role, handed ? '(talking to you now)' : m.content, { tag: handed ? `🎙 from ${handed[1]}` : m.reminder ? '⏰ reminder' : m.routine ? `🔁 ${m.routine}` : tag });
       if (m.steer) bubble.querySelector('.tag').classList.add('steer');
       if (m.reminder) bubble.classList.add('reminder');
       if (m.speakup) bubble.classList.add('speakup');
