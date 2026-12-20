@@ -16,6 +16,7 @@ import { requestApproval, decide } from './approvals.js';
 import * as rem from './reminders.js';
 import * as rt from './routines.js';
 import { initTeam, status as teamStatus } from './team.js';
+import { loadAutoSkip } from './tools/browser.js';
 import { initBrowser, browserAvailable, showWindow, withBrowser, liveFrame, holdBrowser, releaseBrowser, holdState, onHoldChange, remote, getSpeed, setSpeed, refreshYoutubeSignIn } from './tools/browser.js';
 import { setSeer } from './tools/index.js';
 import { initApps } from './tools/apps.js';
@@ -52,6 +53,7 @@ initUsage(DATA, cfg.timezone);
 store.initAgents(DATA, cfg.name);
 initBrain(cfg, ROOT);
 initBrowser(DATA);
+loadAutoSkip(DATA); // "always skip YouTube ads", if Chris turned it on
 initMusic(DATA);
 initApps(DATA);
 initBrowserRoutines(DATA);

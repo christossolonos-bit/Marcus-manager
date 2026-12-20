@@ -19,6 +19,8 @@ const fileOf = (name) => path.join(DIR, `${slug(name)}.json`);
 let steps = [];
 /** Called by the browser tools after each step that worked. */
 export function rememberBrowserStep(step) {
+  // pressing an ad's Skip button on YouTube is kept as the careful skip, not as a click on whatever is there then
+  if (step.op === 'click' && /youtube\.com/.test(step.at || '') && /^button:\s*skip( ad| ads)?\b/i.test(step.label || '') && !/navigation/i.test(step.label)) step = { op: 'skip_ad' };
   if (steps.length && Date.now() - steps.at(-1).t > 15 * 60_000) steps = [];
   if (step.op === 'open' && !step.newTab && steps.at(-1)?.op === 'open') steps.pop(); // opened again straight away: only the last counts
   steps.push({ ...step, t: Date.now() });
@@ -35,6 +37,7 @@ export function stepText(s) {
     case 'scroll': return `scroll ${s.direction}`;
     case 'back': return 'go back';
     case 'tab': return `switch to the "${s.tab}" tab`;
+    case 'skip_ad': return 'skip the YouTube ad (waits for its Skip button to be ready)';
     default: return s.op;
   }
 }
@@ -105,6 +108,7 @@ export async function runBrowserRoutine(r, { signal, onStep } = {}) {
         }
       } else if (s.op === 'scroll') await br.scroll(s.direction);
       else if (s.op === 'back') await br.back();
+      else if (s.op === 'skip_ad') { const r2 = await br.skipYoutubeAd({ signal }); if (!r2.ok) throw new Error(r2.text); }
       else if (s.op === 'tab') { const { page } = await br.switchTab(s.tab); if (!page) throw new Error(`no tab matches "${s.tab}"`); }
       out.push(`${i + 1}. ${stepText(s)}`);
       onStep?.(stepText(s));
