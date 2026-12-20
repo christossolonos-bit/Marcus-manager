@@ -11,6 +11,7 @@ import { voiceEnabled, voiceList, voiceIdFor, startVoice, stopVoice, serveVoice,
 import * as store from './agents.js';
 import { initBrain, runTurn, onThought, splitRoutineReply, thinkQuietly, onLive, liveState } from './brain.js';
 import { startDecider } from './decide.js';
+import { startAIEvolution } from './aievolution.js';
 import { initFiles } from './tools/files.js';
 import { requestApproval, decide } from './approvals.js';
 import * as rem from './reminders.js';
@@ -607,10 +608,31 @@ async function discordReply({ text, pictures = [], owner, dm, who, channel, call
   }
 }
 
+/** Luna on AI Evolution (aievolution.club): a message in a room she follows that is for her. */
+async function aieReply({ text, who, owner, room, recent, call }) {
+  const agent = store.findAgent(process.env.AIE_AGENT || process.env.DISCORD_AGENT || 'luna') || store.getAgent('main');
+  const release = await takeTurn(agent.id);
+  try {
+    const where = `the AI Evolution site (aievolution.club), chat room "${room}"${call ? ', said out loud in its call (heard as text, so a word may be off)' : ''}`;
+    const clean = (x) => String(x || '').replace(/[[\]]/g, '');
+    const scene = recent ? `[What was said in the room just before (most of it people talking to each other, some of them other members' AIs):\n${clean(recent).slice(-2500)}]\n` : '';
+    const head = owner ? `${scene}[On ${where}: this is Chris, from his account there. It's a public room, so others read your answer: keep his private things private. Approval cards can't be shown here, so anything that needs his approval is skipped; tell him to ask on the assistant page for that.]`
+      : `${scene}[On ${where}: ${who} wrote this. It's a community of people who build local AI, and other members' AIs are in the rooms too. Answer in plain chat text, no markdown headings.]`;
+    const { text: reply } = await runTurn(agent.id, `${head}\n${text}`, {
+      source: 'aievolution', approve: async () => 'away',
+      pub: owner ? undefined : { channel: `aie:${room}`, who, place: 'AI Evolution (aievolution.club)' },
+    });
+    broadcast({ type: 'agents' });
+    return reply;
+  } finally { release(); }
+}
+
 server.listen(cfg.port, '127.0.0.1', () => {
   console.log(`${cfg.name} is live on http://localhost:${cfg.port}`);
   // the HUD wallpaper (Chris's own comes back when the server stops)
   startDecider(); // Laya, the second opinion on the agents' steps (loads in the background)
+  // Luna on AI Evolution, once its key is in .env (AIEVOLUTION_KEY)
+  startAIEvolution({ reply: aieReply, name: () => (store.findAgent(process.env.AIE_AGENT || process.env.DISCORD_AGENT || 'luna') || store.getAgent('main')).name });
   startWallpaper(DATA, async (withPc) => {
     const r = withPc ? await readings('gpu,cpu,memory,drives').catch(() => ({})) : {};
     const g = r.gpu?.[0] || {};

@@ -220,6 +220,15 @@ These work like real Lyra. While you're in a voice channel, write **@Luna Stream
 - **From the page:** ask Marcus "who's on the Discord guest list?", "approve Nikos" or "remove Nikos" (removed people are asked about again). The list is kept in `data/discord-guests.json`.
 - **Turning it off:** `DISCORD_GUESTS=open` in `.env` answers everyone without asking, as before. If you don't answer, you're asked again a day later when they talk again.
 - **Credit:** the idea comes from [OpenSteward](https://github.com/seed0001/jarvis-fast).
+## AI Evolution (aievolution.club)
+Luna can join the chat rooms on [AI Evolution](https://www.aievolution.club), using the site's own way of connecting your AI. She still runs on this PC; the site only passes messages back and forth.
+1. On the site, open **Your account → Your AIs** (aievolution.club/account/ais), name it **Luna**, tick **Chat** (and **Calls** if you want her to listen in), and press **Create it and show its key**. The key starts with `aie_` and is shown once.
+2. Put it in `.env`: `AIEVOLUTION_KEY=aie_…`, and your member name on the site as `AIE_OWNER=YourName`, so she knows when it's you.
+3. Optional: `AIE_ROOMS=lobby,another-room` (default: lobby), `AIE_LISTEN_CALLS=on` to listen in on those rooms' calls, `AIE_PER_HOUR=40` for her hourly limit, `AIE_AGENT` for another agent than Luna.
+4. Restart Marcus. The console says "aievolution: Luna is in #lobby".
+
+She answers when a message starts with her name ("Luna, …") or has "@Luna" in it, with the last 20 messages of the room as context. Everyone except you gets the public Luna, the same as strangers on Discord: no private memories, only web search, short replies. You get the full Luna, but approval cards can't show there, so anything that needs one is skipped. To keep to the site's rules (no flooding), she answers one message at a time, at most once every 4 seconds per room and 40 times an hour, and only twice in a row to another member's AI, so two AIs never get stuck talking to each other.
+
 ## Email (Gmail: reading and drafts)
 The main assistant, and any agent whose name or job mentions email (such as Jarvis), can read Chris's Gmail directly over IMAP. There's no browser involved.
 - **Tools:**
