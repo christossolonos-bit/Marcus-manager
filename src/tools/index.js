@@ -1,5 +1,6 @@
 // Work tools for every agent: web, files, reminders. Risky ones go through an approval card.
 import { checkStep } from '../decide.js';
+import * as brr from './browser-routines.js';
 import fs from 'node:fs';
 import * as store from '../agents.js';
 import { webSearch, readPage } from './web.js';
@@ -96,6 +97,14 @@ export const WORK_TOOLS = [
     text: { type: 'string', description: 'fill: the text to put in the box' },
     find: { type: 'string', description: 'buttons: only those whose name has these words' },
     name: { type: 'string', description: 'save/run/delete: the app routine\'s name' },
+    steps: { type: 'number', description: 'save: only the last N steps' },
+  }, ['action']),
+  fn('web_routine', 'Browser routines: steps done in your browser window, saved under a name and done again later, like app routines. ' +
+    'save: keep what was opened, clicked and typed in the browser in the last 15 minutes as a browser routine (name; steps: only the last N), when Chris says "save that as check my orders" right after you did it in the browser. ' +
+    'run: do a saved browser routine again (name), when he says "do check my orders" or "run check my orders"; the items are found by what they say, so it works even when the page numbers change. routines: list them. delete: remove one (name). ' +
+    'A routine that doesn\'t start by opening a site runs on the page open then (e.g. "skip ad" = click the ad\'s Skip button on whatever video is playing). Save only when Chris asks you to. Ask Chris for a name if he gave none. A routine that clicks something that sends, buys, posts or deletes asks him on a card every time.', {
+    action: { type: 'string', enum: ['save', 'run', 'routines', 'delete'] },
+    name: { type: 'string', description: 'save/run/delete: the browser routine\'s name' },
     steps: { type: 'number', description: 'save: only the last N steps' },
   }, ['action']),
   fn('look_at_screen', 'Look at Chris\'s screen right now, as text with numbers (no picture): which apps are open, and for the app in front (or the one named) all the text it shows and its numbered buttons, exactly as Windows reads them. Use it when he says "look at my screen", "can you see this?", "what does this say?". Then he can say a number or a name and you press it with the app tool. A neon glow lights the edges of his screens while you look, so he knows.', {
@@ -480,6 +489,7 @@ export async function runWorkTool(agent, name, args, ctx) {
       setTimeout(() => rt.runRoutine(r.id, { manual: true }), 1500);
       return { result: `"${r.title}" will run as soon as this reply is finished; its result appears in ${store.getAgent(r.agentId)?.name || 'its agent'}'s chat. Tell Chris that briefly.`, note: `🔁 Running now: ${r.title}` };
     }
+    case 'web_routine': return runWebRoutine(agent, args, ctx, log);
     case 'app': return ['buttons', 'read', 'press', 'fill', 'run'].includes(String(args?.action)) ? whileLooking(() => runAppTool(agent, args, ctx, log)) : runAppTool(agent, args, ctx, log);
     case 'look_at_screen': {
       const summary = 'Look at your screen';
@@ -658,6 +668,32 @@ async function runAppTool(agent, args, ctx, log) {
   }
 }
 
+async function runWebRoutine(agent, args, ctx, log) {
+  const a = args || {};
+  switch (String(a.action || '')) {
+    case 'save': return { result: brr.saveBrowserRoutine(a.name, a.steps), note: a.name ? `💾 Saved browser routine: ${a.name}` : undefined };
+    case 'routines': {
+      const list = brr.browserRoutines();
+      return { result: list.length ? `Browser routines:\n${list.map((r) => `${r.name}: ${r.steps.map(brr.stepText).join(' -> ')}`).join('\n')}` : 'No browser routines saved yet.' };
+    }
+    case 'delete': return { result: brr.deleteBrowserRoutine(a.name), note: `🗑️ Browser routine: ${a.name}` };
+    case 'run': {
+      if (!br.browserAvailable()) return { result: 'No browser (Microsoft Edge) was found on this computer, so browser routines cannot run.' };
+      const r = brr.findBrowserRoutine(a.name);
+      if (!r) return { result: `No browser routine "${a.name}". Saved: ${brr.browserRoutines().map((x) => x.name).join(', ') || 'none'}.` };
+      const risky = r.steps.some((s) => s.risky || (s.op === 'click' && RISKY_WORDS.test(s.label || '')));
+      const summary = `Run the browser routine "${r.name}"`;
+      const detail = r.steps.map((s, i) => `${i + 1}. ${brr.stepText(s)}`).join('\n');
+      if (!await permit(ctx, agent, { key: risky ? 'browser:risky' : 'browser', category: 'browser', risky, canAlways: !risky, summary, detail })) return refused(summary, ctx);
+      const out = await br.withBrowser(() => brr.runBrowserRoutine(r, { signal: ctx.signal, onStep: (t) => ctx.onEvent?.({ type: 'note', text: `🌐 ${t}` }) }));
+      log(out.text.split('\n')[0], 'browser');
+      if (out.page) ctx.sources.push({ title: out.page.title || out.page.url, url: out.page.url });
+      return { result: out.page ? pageResult(out.page, `${out.text}\n\n`) : out.text, note: `▶️ ${out.text.split('\n')[0]}` };
+    }
+    default: return { result: 'Error: action is save, run, routines or delete.' };
+  }
+}
+
 async function runBrowserTool(agent, name, args, ctx, log) {
   if (!br.browserAvailable()) return { result: 'No browser (Microsoft Edge) was found on this computer, so the browser tools cannot work.' };
   const ok = (summary, risky = false, detail = '') =>
@@ -670,6 +706,7 @@ async function runBrowserTool(agent, name, args, ctx, log) {
       if (!await ok(summary)) return refused(summary, ctx);
       const p = args.new_tab ? await br.openInNewTab(url) : await br.open(url);
       log(`Browser opened${args.new_tab ? ' in a new tab' : ''}: ${p.url}`);
+      brr.rememberBrowserStep({ op: 'open', url: p.url || url, ...(args.new_tab ? { newTab: true } : {}) });
       ctx.onEvent?.({ type: 'sources', items: [{ title: p.title || host(p.url), url: p.url }] });
       ctx.sources.push({ title: p.title || host(p.url), url: p.url });
       return { result: pageResult(p), note: `🌐 Opened ${host(p.url)}` };
@@ -687,6 +724,8 @@ async function runBrowserTool(agent, name, args, ctx, log) {
       if (!await ok(summary, risky, risky ? 'This button may send, buy, submit or change something, so it needs your OK every time. You can watch the browser window.' : '')) return refused(summary, ctx);
       const p = await br.click(args.item);
       log(`Browser click: ${label.slice(0, 80)} (now ${p.url})`, 'browser');
+      const said = page ? br.itemLabel(page.items[Number(args.item) - 1]) : '';
+      if (said) brr.rememberBrowserStep({ op: 'click', label: said, at: page.url, ...(risky ? { risky: true } : {}) });
       return { result: pageResult(p), note: `🖱 Clicked "${label.slice(0, 50)}"` };
     }
     case 'browser_type': {
@@ -700,17 +739,22 @@ async function runBrowserTool(agent, name, args, ctx, log) {
       const text = String(args.text ?? '');
       const summary = `Type "${text.slice(0, 50)}" into "${(i.label || 'a box').slice(0, 40)}"${submit ? ' and press Enter' : ''}`;
       if (!await ok(summary, risky, risky ? 'Pressing Enter here sends the form.' : '')) return refused(summary, ctx);
+      const before = await br.look().catch(() => null);
       const p = await br.type(args.item, text, { submit });
+      const said = before ? br.itemLabel(before.items[Number(args.item) - 1]) : '';
+      if (said) brr.rememberBrowserStep({ op: 'type', label: said, text, at: before.url, ...(submit ? { enter: true } : {}), ...(risky ? { risky: true } : {}) });
       log(`Browser typed: "${text.slice(0, 60)}"${submit ? ' + Enter' : ''} on ${host(p.url)}`, 'browser');
       return { result: pageResult(p), note: `⌨️ Typed "${text.slice(0, 40)}"${submit ? ' ⏎' : ''}` };
     }
     case 'browser_scroll': {
       const p = await br.scroll(args.direction);
+      brr.rememberBrowserStep({ op: 'scroll', direction: args.direction || 'down', at: p.url });
       return { result: pageResult(p) };
     }
     case 'browser_back': {
       const p = await br.back();
       log(`Browser back to ${p.url}`, 'browser');
+      brr.rememberBrowserStep({ op: 'back' });
       return { result: pageResult(p), note: `↩️ Back to ${host(p.url)}` };
     }
     case 'browser_do': {
@@ -761,6 +805,7 @@ async function runBrowserTool(agent, name, args, ctx, log) {
     case 'browser_switch_tab': {
       const { page, list } = await br.switchTab(args.tab);
       if (!page) return { result: list.length ? `No tab matches "${args.tab}". Open tabs:\n${list.map((t) => `${t.n}. ${t.title} (${host(t.url)})`).join('\n')}` : 'The browser window is closed (no tabs).' };
+      brr.rememberBrowserStep({ op: 'tab', tab: (page.title || host(page.url)).slice(0, 60) });
       return { result: pageResult(page), note: `🗂 Switched to: ${(page.title || host(page.url)).slice(0, 50)}` };
     }
     case 'browser_close_tab': {

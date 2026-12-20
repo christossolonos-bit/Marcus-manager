@@ -75,6 +75,7 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - **Reading:** they can read the text an app shows (a calculator's display, labels, messages).
 - **Asking first:** pressing anything that sends, posts, calls, joins, goes live, shares the screen, deletes, closes or signs out shows you an Allow/Deny card every time. Password boxes are never filled.
 - **App routines:** "save that as go live" keeps the last steps (from the last 15 minutes), and "do go live" runs them again. They're saved in `data/app-routines/`.
+- **Browser routines:** the same for Marcus's browser window. After he has done something there (opened a site, clicked, typed a search), "save that as check my orders" keeps those steps, and "do check my orders" does them again. Items are found by what they say, not by their numbers, so it still works when a page changes a little. Passwords are never typed or kept, and a routine that clicks something that sends, buys, posts or deletes asks you on a card every time. A routine that doesn't start by opening a site runs on whatever page is open, so you can teach small ones like skipping a YouTube ad: when an ad shows, say "skip the ad", then "save that as skip ad"; next time "skip ad" waits up to 15 seconds for the Skip button and presses it. They're saved in `data/browser-routines/`.
 - **Credit:** adapted from [OpenSteward](https://github.com/seed0001/jarvis-fast) (MIT License, © 2026 seed0001 and the OpenSteward contributors): `src/tools/app-buttons.ps1` and `src/tools/apps.js`.
 
 ## The animated desktop theme
