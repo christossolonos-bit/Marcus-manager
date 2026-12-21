@@ -12,6 +12,7 @@ import * as actions from './actions.js';
 import { pickForPrompt, recall } from './memory.js';
 import { listRoutines, deleteRoutine, scheduleLabel } from './routines.js';
 import { getSpeed, youtubeState, youtubeKnown, tabs as browserTabs, look as browserLook, withBrowser, showWindow } from './tools/browser.js';
+import { pickItem } from './tools/pick.js';
 import { discordStatus, ownerCalls } from './discord.js';
 import { callSummary, inCall } from './discordVoice.js';
 
@@ -426,6 +427,45 @@ function wantsWindow(text, agent) {
   if (SHOW_WINDOW.test(text)) return true;
   return YES_SHOW.test(text) && /\bbrowser\b/i.test(agent.turns.at(-1)?.reply || '');
 }
+// "open YouTube", "go to bbc.co.uk", "yes, go to the YouTube site": the server opens the site itself, before the model
+// answers. (The stand-in model kept saying "I've got YouTube open" without ever using the browser.)
+const SITES = {
+  'youtube studio': 'studio.youtube.com', 'youtube music': 'music.youtube.com', youtube: 'www.youtube.com', 'google maps': 'www.google.com/maps', google: 'www.google.com',
+  gmail: 'mail.google.com', facebook: 'www.facebook.com', instagram: 'www.instagram.com', tiktok: 'www.tiktok.com', twitter: 'x.com', reddit: 'www.reddit.com',
+  netflix: 'www.netflix.com', twitch: 'www.twitch.tv', amazon: 'www.amazon.com', ebay: 'www.ebay.com', wikipedia: 'www.wikipedia.org', github: 'github.com', linkedin: 'www.linkedin.com', soundcloud: 'soundcloud.com',
+};
+const OPEN_SITE = new RegExp(String.raw`\b(?:open(?: up)?|go (?:on |over )?to|go on|take me to|bring up|pull up|load|visit|navigate to)\s+(?:(?:the|my|your|a|up)\s+)*(?:(?:browser|site|website|page)\s+(?:to|on|at|and go to)\s+)?(${Object.keys(SITES).map((k) => k.replace(' ', String.raw`\s?`)).join('|')}|(?:https?:\/\/|www\.)\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|co\.uk|org|net|io|gr|cy|tv|gov|eu)(?:\/\S*)?)(?![\w-]|\.\w)(?!\s+(?:tab|routine|video|short|docs|drive|sheets|calendar|app|link|comment|email)s?\b)`, 'i');
+const NOT_AN_ORDER = /\b(don'?t|do not|never|did you|have you|why|how (do|can|to)|when (i|you|we)|if (i|you|we)|without)\b/i;
+/** The site Chris plainly asks to have open now ({ url, new_tab }), or null. */
+export function siteToOpen(text) {
+  const s = String(text || '');
+  const m = OPEN_SITE.exec(s);
+  if (!m || NOT_AN_ORDER.test(s.slice(0, m.index))) return null;
+  const word = m[1].toLowerCase().replace(/\s+/g, ' ');
+  const known = Object.keys(SITES).find((k) => k === word || k.replace(' ', '') === word);
+  return { url: known ? `https://${SITES[known]}` : m[1].replace(/[.,!?)'"]+$/, ''), ...(/\bnew tab\b/i.test(s) ? { new_tab: true } : {}) };
+}
+// "yes", "okay, go ahead": it means what was just being talked about
+const GO_AHEAD = /^\W*(yes|yeah|yep|yup|ok(ay)?|sure|please|go ahead|go on|go for it|do it|carry on|try again|now)\b/i;
+const goesAhead = (text) => GO_AHEAD.test(text || '') && String(text).trim().split(/\s+/).length <= 8;
+const lastChat = (agent) => agent.turns.filter((t) => !t.publicChannel && !t.kind && !t.from && t.user).at(-1);
+// "I'm opening YouTube now", "it's loading": words that say something was done in the browser
+const SAYS_DONE = /\b(i'?m|i am|let me|i'?ll|i will|i'?ve|i have|it'?s|just|now)\b[^.?!\n]{0,50}\b(open(ed|ing)?|pull(ed|ing)?|go(ing)?|went|load(ed|ing)?|click(ed|ing)?|search(ed|ing)?|navigat\w+|scroll\w*|typ(ed|ing)|play(ed|ing)?|paus\w+|bring\w*|brought|clos(ed|ing))\b[^.?!\n]*([.!\n]|$)/i;
+const saysDone = (reply) => SAYS_DONE.test(String(reply || '').replace(/[\u2018\u2019]/g, "'"));
+/** A past reply that claimed a browser step though no tool was used: it must not be believed or copied. */
+const emptyClaim = (t) => !t.from && !t.publicChannel && !t.steps?.length && !t.notes?.some((n) => /^\u{1FA9F}/u.test(n))
+  && (wantsBrowser(t.user) || goesAhead(t.user)) && /\b(browser|page|site|tab|youtube|google|video)\b/i.test(t.reply || '') && saysDone(t.reply);
+/** Chris names something on the page that is open ("click on the Iron Man trailer", "the second video"): that item. */
+async function namedItem(agent, text) {
+  const recent = agent.turns.slice(-8).some((t) => Date.now() - new Date(t.at) < 20 * 60_000
+    && (t.steps?.some((s) => s.tool_calls?.some((c) => c.function?.name?.startsWith('browser_'))) || t.notes?.some((n) => /^\u{1FA9F}/u.test(n))));
+  if (!recent) return null;
+  try {
+    if (!(await browserTabs()).length) return null;
+    const p = await Promise.race([withBrowser(() => browserLook()), new Promise((r) => setTimeout(() => r(null), 5000))]);
+    return p && pickItem(text, p);
+  } catch { return null; }
+}
 async function openTabLine() {
   const list = await browserTabs().catch(() => []);
   const t = list.find((x) => x.current) || list.at(-1);
@@ -481,7 +521,7 @@ function historyMessages(a, pub) {
       } else if (s.role === 'tool' && !steps.some((x) => x.tool_calls?.some((c) => c.id === s.tool_call_id) && x.tool_calls.every((c) => answered.has(c.id)))) continue;
       out.push(old && s.role === 'tool' && s.content?.length > 1500 ? { ...s, content: s.content.slice(0, 1500) + '\n(…shortened)' } : s);
     }
-    if (t.reply) out.push({ role: 'assistant', content: t.reply });
+    if (t.reply) out.push({ role: 'assistant', content: emptyClaim(t) ? '(I said it was being done, but I used no browser tool, so nothing happened.)' : t.reply });
   });
   return out;
 }
@@ -532,7 +572,14 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // The browser window is only used when Chris asks for it (or to finish a browsing job already
   // under way, e.g. after he typed a password). A delegated agent inherits Chris's request.
   // ...and while the browser is open, for anything about its page ("click the third video", "pause it", "go back")
-  const browser = from || routine ? !!browserAllowed : wantsBrowser(userText) || browsingUnderWay(agent)
+  // "okay, go ahead" right after talk about the browser is about the browser too
+  const direct = !from && !pub && !routine;
+  const before = direct && goesAhead(userText) ? lastChat(agent) : null;
+  const goOn = !!before && (wantsBrowser(before.user) || /\b(browser|youtube|web ?site)\b/i.test(before.reply || ''));
+  // the site he names, or the one he named just before if it was never opened
+  const site = !direct ? null : siteToOpen(userText) || (goOn && !before.steps?.length ? siteToOpen(before.user) : null);
+  const named = direct && !site ? await namedItem(agent, userText) : null;
+  const browser = from || routine ? !!browserAllowed : !!site || !!named || goOn || wantsBrowser(userText) || browsingUnderWay(agent)
     || ((ASKS_ABOUT_PAGE.test(userText) || PAGE_WORDS.test(userText)) && (await browserTabs().catch(() => [])).length > 0);
   const all = agent.main ? [...MEMORY_TOOLS, ...WORK_TOOLS, ...MAIN_TOOLS] : [...MEMORY_TOOLS, ...WORK_TOOLS];
   // Gmail (read-only): the main assistant and agents whose name or job is about email.
@@ -557,7 +604,7 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // message, so the answer is about the real page, never from memory
   const early = [];
   let shownLine = '';
-  if (!from && !pub && !routine && wantsWindow(userText, agent)) {
+  if (direct && !site && !named && wantsWindow(userText, agent)) {
     try {
       const w = await withBrowser(showWindow);
       shownLine = `[Done for you just now, before this reply: your browser window is on Chris's screen, in front of his other windows${w.launched ? ' (it was closed, so it opened)' : ''}${w.tab ? `, showing "${w.tab.title}" (${w.tab.url})` : ''}. Tell him in a few words that it is up on his screen. Don't say you were "already in the browser".]`;
@@ -566,7 +613,8 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   }
   const fresh = !shownLine && browser && !pub && !routine && ASKS_ABOUT_PAGE.test(userText) && !GOING_SOMEWHERE.test(userText) ? await pageNow() : '';
   // anything else about the page ("click the third video", "pause it"): which page is open, so the agent looks and acts
-  const openOn = !shownLine && !fresh && browser && !pub && !routine && PAGE_WORDS.test(userText) ? await openTabLine() : '';
+  // (with the page's items, so the right one is clicked at once)
+  const openOn = !shownLine && !fresh && !site && !named && browser && !pub && !routine && PAGE_WORDS.test(userText) ? await pageNow() || await openTabLine() : '';
   const messages = [
     { role: 'system', content: systemPrompt(agent, pub, memPick) },
     ...historyMessages(agent, pub),
@@ -589,7 +637,7 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
   const steps = [], notes = [...early];
-  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false;
+  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false, claimNudged = false, mustUseTool = false;
 
   try {
     // Take turns: at most 3 agents work at once.
@@ -605,6 +653,15 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
       messages.push(m); steps.push(m);
       return true;
     };
+    if (site || named) {
+      const tool = site ? 'browser_open' : 'browser_click';
+      onEvent?.({ type: 'working', tool });
+      const call = { id: `open_${Date.now()}`, type: 'function', function: { name: tool, arguments: JSON.stringify(site || { item: named.item }) } };
+      const { result, note } = await runTool(agent, call, ctx);
+      const did = [{ role: 'assistant', content: '', tool_calls: [call] }, { role: 'tool', tool_call_id: call.id, content: result }];
+      messages.push(...did); steps.push(...did);
+      if (note) { notes.push(note); onEvent?.({ type: 'note', text: note }); }
+    }
     for (let round = 0; round < MAX_ROUNDS; round++) {
       takeSteer();
       // The job's request limit: a helper stops; the agent Chris talks to gets one last reply without tools.
@@ -616,8 +673,10 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
         notes.push(note); onEvent?.({ type: 'note', text: note });
         messages.push({ role: 'user', content: `[The request limit for this job has been reached. Don't use any more tools. Tell Chris briefly what was done and what is still left.]` });
       }
+      const force = mustUseTool; mustUseTool = false;
       const out = await streamChat(messages, {
-        tier: size, agentId, maxTokens: cfg.maxTokens, signal, tools: round < MAX_ROUNDS - 1 && !overLimit ? tools : undefined,
+        tier: size, agentId, maxTokens: cfg.maxTokens, signal, mustUseTool: force,
+        tools: round < MAX_ROUNDS - 1 && !overLimit ? (force ? tools.filter((t) => /^browser_(?!close|hand)/.test(t.function.name)) : tools) : undefined,
         onFallback: (from, to) => {
           // said once when a stand-in takes over (or a different one does), not under every reply
           if (standIn.get(from) === to) return;
@@ -644,6 +703,16 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
           const step = { role: 'assistant', content: text || '' };
           messages.push(step); steps.push(step);
           if (text && !/\s$/.test(shown)) { shown += '\n\n'; onDelta?.('\n\n'); }
+          continue;
+        }
+        // It said it is doing something in the browser but used no tool: it has to really do it now.
+        if (direct && browser && !steps.length && !shownLine && !fresh && !claimNudged && !overLimit && round < MAX_ROUNDS - 2 && !signal?.aborted && saysDone(text)) {
+          claimNudged = mustUseTool = true;
+          console.warn('[browser] said it was done without a tool; made to use one');
+          const step = { role: 'assistant', content: text };
+          const nudge = { role: 'user', content: '[Nothing has happened: you used no tool. Use the browser tool for it now, then tell Chris in a few words what the page really shows. Don\'t repeat what you already said.]' };
+          messages.push(step, nudge); steps.push(step, nudge);
+          if (!/\s$/.test(shown)) { shown += '\n\n'; onDelta?.('\n\n'); }
           continue;
         }
         // A routine that wrote only about the routine ("Done, I've sent it…") gets one more go at the message itself.

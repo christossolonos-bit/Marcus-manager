@@ -310,6 +310,14 @@ const LOOK = (max) => {
   const chosen = new Set(all.map((e, i) => [e, gap(e), i]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).slice(0, max).map((x) => x[0]));
   const items = [];
   let n = 0;
+  // Videos are listed by their title. A thumbnail has no words of its own (or only its length, "12:34"), so it takes the
+  // title of the other link to the same video; when that link is listed too, the thumbnail is left out.
+  const name = (e) => clean(e.getAttribute('aria-label') || e.innerText || e.getAttribute('title') || e.querySelector('img')?.alt || '');
+  const bare = (s) => !s || /^((\d+:)?\d+:\d\d|LIVE|SHORTS|Now playing|\s)+$/i.test(s);
+  const target = (e) => { try { const u = new URL(e.href); return /(^|\.)youtube\.com$/.test(u.hostname) && u.searchParams.get('v') ? 'v=' + u.searchParams.get('v') : u.href; } catch { return ''; } };
+  const isVideo = (e) => /youtube\.com\/(watch\?|shorts\/.)|vimeo\.com\/\d+|twitch\.tv\/videos\/\d|dailymotion\.com\/video\//.test(e.href || '');
+  const titled = new Map();
+  for (const e of all) if (e.tagName === 'A' && !bare(name(e)) && !titled.has(target(e))) titled.set(target(e), e);
   const areas = [];
   for (const e of all) {
     if (!chosen.has(e)) continue;
@@ -320,9 +328,14 @@ const LOOK = (max) => {
     let label = clean(e.getAttribute('aria-label') || (tag === 'input' || tag === 'textarea' || tag === 'select' ? '' : e.innerText) || e.getAttribute('title') || e.getAttribute('alt') || e.querySelector('img')?.alt || '');
     if (!label && e.id) label = clean(document.querySelector(`label[for="${CSS.escape(e.id)}"]`)?.innerText);
     if (!label && (tag === 'input' || tag === 'textarea')) label = clean(e.closest('label')?.innerText);
+    if (tag === 'a' && bare(label)) {
+      const twin = titled.get(target(e));
+      if (twin && twin !== e && chosen.has(twin)) continue;
+      if (twin && twin !== e) label = name(twin);
+    }
     const place = clean(e.getAttribute('placeholder'));
     let kind;
-    if (tag === 'a') kind = 'link';
+    if (tag === 'a') kind = isVideo(e) && !bare(label) ? 'video' : 'link';
     else if (tag === 'select') kind = 'dropdown';
     else if (tag === 'textarea' || e.isContentEditable) kind = 'text box';
     else if (tag === 'input') kind = type === 'password' ? 'PASSWORD box' : ['checkbox', 'radio'].includes(type) ? type : ['submit', 'button', 'reset', 'image'].includes(type) ? 'button' : `${type || 'text'} box`;
@@ -349,7 +362,7 @@ const LOOK = (max) => {
   // what the page's video or sound is really doing (the player's own time label can be stale)
   const t2 = (s) => Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : 'live';
   const media = [...document.querySelectorAll('video,audio')].filter((v) => v.duration > 0 && (v.tagName === 'AUDIO' || v.getBoundingClientRect().width > 80)).slice(0, 3)
-    .map((v) => `${v.tagName === 'VIDEO' ? 'video' : 'sound'} ${v.ended ? 'finished' : v.paused ? 'paused' : 'PLAYING'} at ${t2(v.currentTime)} of ${t2(v.duration)}${v.muted ? ' (muted)' : ''}`);
+    .map((v) => `${v.tagName === 'VIDEO' ? 'video' : 'sound'} ${v.ended ? 'finished' : v.paused ? 'paused' : 'PLAYING'} at ${t2(v.currentTime)} of ${t2(v.duration)}${v.muted ? ' (muted)' : ''}${v.closest('.ad-showing') ? ' (this is an ADVERT before the video, and its length, not the video\'s)' : ''}`);
   return { title: document.title, url: location.href, text, items, scroll, media };
 };
 

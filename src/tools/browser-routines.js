@@ -11,7 +11,8 @@ let DIR = '';
 export function initBrowserRoutines(dataDir) { DIR = path.join(dataDir, 'browser-routines'); }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// (videos were listed as "link" when older routines were saved)
+const norm = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/^video /, 'link ');
 const slug = (s) => norm(s).replace(/ /g, '-').slice(0, 60) || 'routine';
 const fileOf = (name) => path.join(DIR, `${slug(name)}.json`);
 

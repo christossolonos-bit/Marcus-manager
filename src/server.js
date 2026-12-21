@@ -158,7 +158,7 @@ function historyView(a) {
     if (t.kind === 'routine') return t.hidden || !(t.shown || t.reply) ? [] : [{ role: 'assistant', content: t.shown || t.reply, routine: t.title, notes: t.notes, sources: t.sources, usage: t.usage }];
     const user = String(t.user || '').replace(/^\[(What you can see|Chris showed you something)[\s\S]*?\]\n\n/, '').replace(/^\[People in the call now[^\]]*\]\n/, '').replace(/^\[(On Discord|Discord message|In a Discord voice call)[^\]]*\]\n/, '');
     const from = t.source === 'discord' ? `💬 Discord · ${t.publicWho || 'Chris'}` : t.from;
-    const steers = (t.steps || []).filter((s) => s.role === 'user').map((s) => ({ role: 'user', content: String(s.content).replace(/^\[Chris, while you were working: ([\s\S]*?)\]\n[\s\S]*$/, '$1'), steer: true }));
+    const steers = (t.steps || []).filter((s) => s.role === 'user' && /^\[Chris, while you were working: /.test(s.content)).map((s) => ({ role: 'user', content: String(s.content).replace(/^\[Chris, while you were working: ([\s\S]*?)\]\n[\s\S]*$/, '$1'), steer: true }));
     return [
       { role: 'user', content: user, image: t.image, source: t.source === 'discord' ? undefined : t.source, from },
       ...steers,

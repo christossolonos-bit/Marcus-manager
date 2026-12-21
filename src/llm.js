@@ -203,16 +203,16 @@ const estimate = (s) => Math.ceil(String(s || '').length / 4);
  * Streams a chat reply from the first working model of a tier (or an explicit list).
  * Resolves with { text, toolCalls, model, tokens }.
  */
-export async function streamChat(messages, { tier = 'big', models, maxTokens = 700, signal, onDelta, tools, onFallback, agentId }) {
+export async function streamChat(messages, { tier = 'big', models, maxTokens = 700, signal, onDelta, tools, mustUseTool, onFallback, agentId }) {
   const ids = models?.length ? models : tiers()[tier] || tiers().big;
-  return withBackups(ids, (m, handover) => streamOne(m, handover ? withHandover(messages, handover) : messages, { maxTokens, signal, onDelta, tools }), { signal, onFallback, agentId });
+  return withBackups(ids, (m, handover) => streamOne(m, handover ? withHandover(messages, handover) : messages, { maxTokens, signal, onDelta, tools, mustUseTool }), { signal, onFallback, agentId });
 }
 
 /** The messages for a model taking over a reply from one that stopped: Chris's request, and what was already said. */
 function withHandover(messages, { from, said }) {
   const text = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((p) => p.type === 'text').map((p) => p.text).join(' ') : '');
   // Chris's request: his last message in this conversation (labels like "[On Discord…]" left out)
-  const lastUser = [...messages].reverse().find((m) => m.role === 'user' && !/^\[(That was only|The request limit|Chris, while you were working)/.test(text(m.content)));
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user' && !/^\[(That was only|Nothing has happened|The request limit|Chris, while you were working)/.test(text(m.content)));
   const request = text(lastUser?.content).replace(/^(\[[^\]]*\]\s*)+/, '').replace(/\s+/g, ' ').trim().slice(0, 600);
   const done = messages.slice(messages.indexOf(lastUser) + 1).filter((m) => m.role === 'tool').length;
   const note = `[Handover: ${shortName(from)} was answering this and stopped, so you are taking over the same reply. ` +
@@ -222,9 +222,9 @@ function withHandover(messages, { from, said }) {
   return [...messages, { role: 'user', content: note }];
 }
 
-async function streamOne(id, messages, { maxTokens, signal, onDelta, tools }) {
+async function streamOne(id, messages, { maxTokens, signal, onDelta, tools, mustUseTool }) {
   const body = { messages, stream: true, max_tokens: maxTokens, temperature: 0.7, stream_options: { include_usage: true } };
-  if (tools?.length) { body.tools = tools; body.tool_choice = 'auto'; }
+  if (tools?.length) { body.tools = tools; body.tool_choice = mustUseTool ? 'required' : 'auto'; }
   // 25 s to start answering; after that, as long as it takes, unless it goes quiet for 60 s
   const { res, alive, stop, timedOut } = await post(id, body, signal, 25000, 60000);
 

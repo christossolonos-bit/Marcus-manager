@@ -786,8 +786,10 @@ async function runBrowserTool(agent, name, args, ctx, log) {
       if (risky) { await new Promise((r) => setTimeout(r, 2500)); p = await br.look().catch(() => p); }
       log(`Browser click: ${label.slice(0, 80)} (now ${p.url})`, 'browser');
       const said = page ? br.itemLabel(page.items[Number(args.item) - 1]) : '';
+      // a link that should lead somewhere else, but the page is still the same one: say so, instead of "it went through"
+      const stuck = !risky && i.href && page && p.url === page.url && /^https?:/.test(i.href) && i.href.split('#')[0] !== page.url.split('#')[0];
       if (said) brr.rememberBrowserStep({ op: 'click', label: said, at: page.url, ...(risky ? { risky: true } : {}) });
-      return { result: pageResult(p, `You clicked "${label.slice(0, 60)}": the click went through.${risky ? ' If that was a post, send or comment button, it has been posted or sent unless the page below shows an error; never click it again to make sure (that posts it twice). A text box marked [empty] has been cleared.' : ''} The page now:\n\n`), note: `🖱 Clicked "${label.slice(0, 50)}"` };
+      return { result: pageResult(p, `You clicked "${label.slice(0, 60)}": ${stuck ? 'but the page did NOT change, so it may not have opened. Something may be in the way (a cookie notice or a pop-up): look at the items below, and tell Chris what is in the way if you can\'t get past it.' : 'the click went through.'}${risky ? ' If that was a post, send or comment button, it has been posted or sent unless the page below shows an error; never click it again to make sure (that posts it twice). A text box marked [empty] has been cleared.' : ''} The page now:\n\n`), note: `🖱 Clicked "${label.slice(0, 50)}"` };
     }
     case 'browser_type': {
       const i = await br.info(args.item);
