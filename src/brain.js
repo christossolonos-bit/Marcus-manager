@@ -13,6 +13,8 @@ import { pickForPrompt, recall } from './memory.js';
 import { listRoutines, deleteRoutine, scheduleLabel } from './routines.js';
 import { getSpeed, youtubeState, youtubeKnown, tabs as browserTabs, look as browserLook, withBrowser, showWindow } from './tools/browser.js';
 import { pickItem } from './tools/pick.js';
+import { shareAsked } from './tools/discord-share.js';
+import { findAppRoutine } from './tools/apps.js';
 import { discordStatus, ownerCalls } from './discord.js';
 import { callSummary, inCall } from './discordVoice.js';
 
@@ -466,6 +468,21 @@ async function namedItem(agent, text) {
     return p && pickItem(text, p);
   } catch { return null; }
 }
+/** His words alone, without the "[In a Discord voice call: …]" lines in front. */
+const words = (t) => String(t || '').replace(/^(\s*\[[^\]]*\]\s*)+/, '');
+/** "Share your screen", "go live", or right after that "screen two": what to do in Discord, or null. */
+function screenShare(agent, text) {
+  if (/\bgo live\b/i.test(text) && agent.turns.length && findAppRoutine('go live')) return null; // his own saved routine of that name
+  const recent = agent.turns.slice(-8).filter((t) => !t.publicChannel && !t.kind && !t.from && Date.now() - new Date(t.at) < 10 * 60_000);
+  const about = (t) => !!shareAsked(words(t.user)) || !!t.steps?.some((s) => s.tool_calls?.some((c) => c.function?.name === 'discord_screen'));
+  const last = recent.at(-1);
+  const pending = !!last && about(last) && !last.steps?.some((s) => s.role === 'tool' && /^(DONE|Discord is already)/.test(s.content || ''));
+  return shareAsked(text, pending ? 'pending' : recent.some(about) ? 'recent' : '');
+}
+// a reply that says something went through although it didn't
+const SAYS_SO = /\b(approved it|i pressed|i'?ve (pressed|started|shared)|(i'?m|we'?re|you'?re|is|now|went) (now )?(live|sharing|streaming)|(share|stream|sharing) (has )?(started|is (on|up|running))|is now show(ing|n))\b/i;
+const SAYS_NOT = /\b(not|n'?t|isn'?t|wasn'?t|didn'?t|couldn'?t|can'?t|never|skipped|waiting|unable|failed|which (one|screen))\b/i;
+const falseClaim = (reply, ctx) => { const s = String(reply || '').replace(/[\u2018\u2019]/g, "'"); return !!ctx.notDone && SAYS_SO.test(s) && !SAYS_NOT.test(s); };
 async function openTabLine() {
   const list = await browserTabs().catch(() => []);
   const t = list.find((x) => x.current) || list.at(-1);
@@ -545,7 +562,7 @@ function live(agentId, state, text = '', from = '') {
 const LIVE_WORDS = [
   [/^browser_open$/, 'Opening a web page'], [/^browser_(click|do)$/, 'Working in the browser'], [/^browser_type$/, 'Typing in the browser'],
   [/^browser_/, 'Using the browser'], [/^web_search$/, 'Searching the web'], [/^read_webpage$/, 'Reading a web page'],
-  [/^ask_agent$/, 'Asking the team'], [/^look_at_screen$/, 'Looking at your screen'], [/^app$/, 'Using an app on your PC'],
+  [/^ask_agent$/, 'Asking the team'], [/^look_at_screen$/, 'Looking at your screen'], [/^app$/, 'Using an app on your PC'], [/^discord_screen$/, 'Sharing your screen in Discord'],
   [/(email|mail|inbox)/, 'Checking email'], [/(remember|memory|recall|forget)/, 'Going through memory'], [/remind/, 'Setting a reminder'],
   [/routine/, 'Planning a routine'], [/discord/, 'On Discord'], [/(music|song|play)/, 'Playing music'], [/(file|folder|workspace)/, 'Working with files'],
   [/(pc|system)_?/, 'Checking the PC'],
@@ -574,11 +591,13 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // ...and while the browser is open, for anything about its page ("click the third video", "pause it", "go back")
   // "okay, go ahead" right after talk about the browser is about the browser too
   const direct = !from && !pub && !routine;
-  const before = direct && goesAhead(userText) ? lastChat(agent) : null;
+  const hisWords = words(userText);
+  const share = direct ? screenShare(agent, hisWords) : null;
+  const before = direct && !share && goesAhead(hisWords) ? lastChat(agent) : null;
   const goOn = !!before && (wantsBrowser(before.user) || /\b(browser|youtube|web ?site)\b/i.test(before.reply || ''));
   // the site he names, or the one he named just before if it was never opened
-  const site = !direct ? null : siteToOpen(userText) || (goOn && !before.steps?.length ? siteToOpen(before.user) : null);
-  const named = direct && !site ? await namedItem(agent, userText) : null;
+  const site = !direct || share ? null : siteToOpen(hisWords) || (goOn && !before.steps?.length ? siteToOpen(words(before.user)) : null);
+  const named = direct && !site && !share ? await namedItem(agent, hisWords) : null;
   const browser = from || routine ? !!browserAllowed : !!site || !!named || goOn || wantsBrowser(userText) || browsingUnderWay(agent)
     || ((ASKS_ABOUT_PAGE.test(userText) || PAGE_WORDS.test(userText)) && (await browserTabs().catch(() => [])).length > 0);
   const all = agent.main ? [...MEMORY_TOOLS, ...WORK_TOOLS, ...MAIN_TOOLS] : [...MEMORY_TOOLS, ...WORK_TOOLS];
@@ -633,11 +652,11 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // What Laya compares each step with: the last few exchanges and then this message, because "yes" or
   // "okay, go ahead" alone says nothing about what Chris agreed to.
   const checkText = pub || routine ? userText : forLaya(agent, userText);
-  const ctx = { who, signal, onEvent: sendEvent, sources: [], changed: false, userText, checkText, direct: !from && !routine, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id], cards: !!cards, voiceChat }; // cards: approval cards can be shown (the page)
+  const ctx = { who, signal, onEvent: sendEvent, sources: [], changed: false, userText, checkText, direct: !from && !routine, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id], cards: !!cards, voiceChat, shareAsked: share }; // cards: approval cards can be shown (the page)
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
   const steps = [], notes = [...early];
-  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false, claimNudged = false, mustUseTool = false;
+  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false, claimNudged = false, mustUseTool = false, truthNudged = false, noTools = false;
 
   try {
     // Take turns: at most 3 agents work at once.
@@ -653,10 +672,10 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
       messages.push(m); steps.push(m);
       return true;
     };
-    if (site || named) {
-      const tool = site ? 'browser_open' : 'browser_click';
+    if (share || site || named) {
+      const tool = share ? 'discord_screen' : site ? 'browser_open' : 'browser_click';
       onEvent?.({ type: 'working', tool });
-      const call = { id: `open_${Date.now()}`, type: 'function', function: { name: tool, arguments: JSON.stringify(site || { item: named.item }) } };
+      const call = { id: `open_${Date.now()}`, type: 'function', function: { name: tool, arguments: JSON.stringify(share || site || { item: named.item }) } };
       const { result, note } = await runTool(agent, call, ctx);
       const did = [{ role: 'assistant', content: '', tool_calls: [call] }, { role: 'tool', tool_call_id: call.id, content: result }];
       messages.push(...did); steps.push(...did);
@@ -676,7 +695,7 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
       const force = mustUseTool; mustUseTool = false;
       const out = await streamChat(messages, {
         tier: size, agentId, maxTokens: cfg.maxTokens, signal, mustUseTool: force,
-        tools: round < MAX_ROUNDS - 1 && !overLimit ? (force ? tools.filter((t) => /^browser_(?!close|hand)/.test(t.function.name)) : tools) : undefined,
+        tools: round < MAX_ROUNDS - 1 && !overLimit && !noTools ? (force ? tools.filter((t) => /^browser_(?!close|hand)/.test(t.function.name)) : tools) : undefined,
         onFallback: (from, to) => {
           // said once when a stand-in takes over (or a different one does), not under every reply
           if (standIn.get(from) === to) return;
@@ -711,6 +730,16 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
           console.warn('[browser] said it was done without a tool; made to use one');
           const step = { role: 'assistant', content: text };
           const nudge = { role: 'user', content: '[Nothing has happened: you used no tool. Use the browser tool for it now, then tell Chris in a few words what the page really shows. Don\'t repeat what you already said.]' };
+          messages.push(step, nudge); steps.push(step, nudge);
+          if (!/\s$/.test(shown)) { shown += '\n\n'; onDelta?.('\n\n'); }
+          continue;
+        }
+        // It says it went through, but it didn't: it has to put that right.
+        if (!truthNudged && !overLimit && round < MAX_ROUNDS - 1 && !signal?.aborted && falseClaim(text, ctx)) {
+          truthNudged = noTools = true;
+          console.warn('[truth] claimed something that was not done:', ctx.notDone);
+          const step = { role: 'assistant', content: text };
+          const nudge = { role: 'user', content: `[That is not true: it was NOT done (${ctx.notDone}), and nobody approved it. Correct yourself to Chris in one or two short sentences, starting with "Sorry, that's wrong:". Say what really happened, from the last tool result.]` };
           messages.push(step, nudge); steps.push(step, nudge);
           if (!/\s$/.test(shown)) { shown += '\n\n'; onDelta?.('\n\n'); }
           continue;

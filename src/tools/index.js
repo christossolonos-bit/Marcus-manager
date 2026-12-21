@@ -1,5 +1,6 @@
 // Work tools for every agent: web, files, reminders. Risky ones go through an approval card.
 import { checkStep } from '../decide.js';
+import { shareScreen } from './discord-share.js';
 import * as brr from './browser-routines.js';
 import fs from 'node:fs';
 import * as store from '../agents.js';
@@ -107,6 +108,10 @@ export const WORK_TOOLS = [
     action: { type: 'string', enum: ['save', 'run', 'routines', 'delete'] },
     name: { type: 'string', description: 'save/run/delete: the browser routine\'s name' },
     steps: { type: 'number', description: 'save: only the last N steps' },
+  }, ['action']),
+  fn('discord_screen', 'Share Chris\'s screen in the Discord voice call he is in, change to another screen, or stop sharing. It does every step in Discord by itself (Share Your Screen, Entire Screen, the screen) and checks whether Discord is really live. Use it, not the app tool, for "share the screen", "go live on Discord", "change to screen two", "stop sharing". Its result is the truth: only say the screen is shared when it says DONE. It never touches the camera.', {
+    action: { type: 'string', enum: ['start', 'stop', 'status'], description: 'start (also to change screens), stop, or status: is it live now?' },
+    screen: { type: 'number', description: 'start: 1 or 2, when Chris said which. Leave it out if he didn\'t.' },
   }, ['action']),
   fn('look_at_screen', 'Look at Chris\'s screen right now, as text with numbers (no picture): which apps are open, and for the app in front (or the one named) all the text it shows and its numbered buttons, exactly as Windows reads them. Use it when he says "look at my screen", "can you see this?", "what does this say?". Then he can say a number or a name and you press it with the app tool. A neon glow lights the edges of his screens while you look, so he knows.', {
     app: { type: 'string', description: 'Optional: the app to look at (its program or a word of its window title); none: the one in front' },
@@ -293,7 +298,10 @@ function pageResult(p, intro = '') {
 
 const scheduleArgs = (a) => ({ repeat: a.repeat, time: a.time, days: a.days, day_of_month: a.day_of_month, every_minutes: a.every_minutes, at: a.at });
 
-const refused = (summary, ctx) => ctx?.away
+const refused = (summary, ctx) => { if (ctx) ctx.notDone = summary; return refusal(summary, ctx); };
+const refusal = (summary, ctx) => ctx?.away && !ctx.routine
+  ? { result: `NOT DONE: "${summary}" needs Chris's OK on a card, and he can't see cards where he is talking to you now (Discord). Nothing happened and nobody approved anything. Don't try it another way. Tell him plainly that it did NOT happen, and that he can ask for it on the assistant page.`, note: `⏸ Not done (needs Chris's OK on the page): ${summary}` }
+  : ctx?.away
   ? { result: `Chris isn't here to approve this (it is a scheduled routine), so it was skipped: ${summary}. Say in your result that this step is waiting for his OK, and that he can ask you to do it when he's back.`, note: `⏸ Skipped (needs Chris): ${summary}` }
   : { result: `NOT DONE: Chris pressed Deny on the card for "${summary}", so it did not happen and nothing changed. Don't do it another way. Tell him plainly that you didn't do it (never say it was done), and offer another way if there is one.`, note: `🚫 Not allowed: ${summary}` };
 
@@ -519,6 +527,7 @@ export async function runWorkTool(agent, name, args, ctx) {
       if (!await permit(ctx, agent, { key: 'screen', category: 'screen', risky: false, summary })) return refused(summary, ctx);
       try {
         const out = await whileLooking(() => apps.lookAtScreen(args.app));
+        ctx.appListShown = true; // its numbers are fresh too
         log(`Looked at Chris's screen (${out.app})`, 'screen');
         return { result: out.text, note: `👀 Looked at your screen: ${out.app}` };
       } catch (e) { return { result: `Error: ${e.message}`, note: `⚠️ look_at_screen: ${e.message.slice(0, 80)}` }; }
@@ -557,6 +566,8 @@ export async function runWorkTool(agent, name, args, ctx) {
         return runBrowserTool(agent, name, args, ctx, log);
       });
     }
+    case 'discord_screen':
+      try { return await runShare(agent, args, ctx, log); } catch (e) { ctx.notDone = 'the screen share'; return { result: `NOT DONE: ${e.message}. Tell Chris plainly that the screen is not being shared by you.`, note: `⚠️ Discord: ${e.message.slice(0, 80)}` }; }
     case 'browser_hand_to_chris': {
       if (!br.browserAvailable()) return { result: 'No browser was found on this computer.' };
       if (ctx.routine) return { result: 'Nobody is watching during a routine, so the browser cannot be handed to Chris now. Say in your result what he needs to do.' };
@@ -636,7 +647,38 @@ async function waitForPage(agent, args, ctx, log) {
 }
 
 // Pressing these in an app does something others see, or that can't be taken back.
-const APP_RISKY = /\b(go live|stream|share (your |my |the )?screen|start (a )?call|call|join|disconnect|hang up|leave|end|close|quit|exit|uninstall|install|update|restart|shut ?down|sign out|log ?out|erase|reset|format|empty|clear)\b/i;
+const APP_RISKY = /\b(go live|stream|share (your |my |the )?screen|start (a )?call|call|join|disconnect|hang up|leave|end|close|quit|exit|stop streaming|turn on camera|start video|uninstall|install|update|restart|shut ?down|sign out|log ?out|erase|reset|format|empty|clear)\b/i;
+
+// The camera is only touched when Chris talks about it himself.
+const CAMERA = /\b(camera|webcam)\b|\b(start|turn on|share) (your )?video\b/i, SAID_CAMERA = /\b(camera|webcam|cam|video|my face)\b/i;
+/** Why this button must not be pressed now, or '' (checked before anything is asked or pressed). */
+function wrongButton(b, ctx) {
+  if (CAMERA.test(b.name || '') && !SAID_CAMERA.test(plainWords(ctx.userText))) return `NOT DONE: "${b.name}" is about Chris's camera, and he didn't ask for his camera. Nothing was pressed. If you meant his screen, use discord_screen.`;
+  return '';
+}
+const plainWords = (t) => String(t || '').replace(/^(\s*\[[^\]]*\]\s*)+/, '');
+// Discord's share buttons go to discord_screen, which does all the steps and checks that it is really live
+const shareStep = (b, where) => !/discord/i.test(where) ? null : /^share your screen$|^entire screen$/i.test(b.name || '') ? { action: 'start' } : /^stop streaming$/i.test(b.name || '') ? { action: 'stop' }
+  : /^screen \d+/i.test(b.name || '') ? { action: 'start', screen: Number(/\d+/.exec(b.name)[0]) } : null;
+
+/** Shares Chris's screen in Discord. His own words asking for it are his OK; otherwise a card asks him. */
+async function runShare(agent, args, ctx, log) {
+  const asked = ctx.direct ? ctx.shareAsked : null;
+  let action = ['start', 'stop', 'status'].includes(args?.action) ? args.action : 'start';
+  // he asked for another screen than the model gave, or none was given: what he said counts
+  const screen = action === 'start' ? (asked?.action === 'start' && asked.screen) || Number(args?.screen) || 0 : 0;
+  if (action !== 'status') {
+    const said = asked?.action === action || (action === 'stop' && asked?.action === 'start' && asked.screen);
+    if (action === 'stop' && asked?.action === 'start') action = 'start'; // "change to screen two" is a change, not a stop
+    const summary = action === 'stop' ? 'Stop sharing your screen in Discord' : `Share your screen${screen ? ` (Screen ${screen})` : ''} in Discord`;
+    if (!await permit(ctx, agent, { key: said ? 'apps' : 'apps:risky', category: 'apps', risky: !said, canAlways: false, summary, detail: said ? '' : 'Everyone in the voice call will see that screen.' })) return refused(summary, ctx);
+  }
+  const r = await shareScreen({ action, screen });
+  ctx.shared = r; // what is true now, so a reply that says otherwise is corrected
+  ctx.notDone = action !== 'status' && /^NOT/.test(r.text) ? 'the screen share' : '';
+  log(r.text.split('.')[0], 'app');
+  return { result: r.text, note: action === 'status' ? undefined : r.live ? `🔴 Discord: ${/^DONE/.test(r.text) ? 'sharing your screen' : 'still sharing your screen'}` : /^DONE/.test(r.text) ? '⏹ Discord: screen share stopped' : '⚪ Discord: not sharing yet' };
+}
 
 async function runAppTool(agent, args, ctx, log) {
   const a = args || {};
@@ -645,7 +687,9 @@ async function runAppTool(agent, args, ctx, log) {
   // the numbered list just made is shown in the chat, so Chris can read it and say a name or number
   const showList = () => { const l = apps.takeShown(); if (l?.items?.length) ctx.onEvent?.({ type: 'buttons', ...l }); };
   try {
-    return await runApp();
+    const out = await runApp();
+    if (/\[App buttons:/.test(out?.result || '')) ctx.appListShown = true;
+    return out;
   } catch (e) { return { result: `Error: ${e.message}`, note: `⚠️ app: ${e.message.slice(0, 80)}` }; } finally { showList(); }
   async function runApp() {
     switch (action) {
@@ -666,13 +710,22 @@ async function runAppTool(agent, args, ctx, log) {
       case 'press': case 'fill': {
         if (!a.target && a.target !== 0) return { result: `Error: ${action} needs target (a number from the list, or the button's name).` };
         if (action === 'fill' && a.text === undefined) return { result: 'Error: fill needs text.' };
+        if (ctx.appRefused) return { result: ctx.appRefused };
+        // a number only means something in a list seen in this reply, or when Chris says it himself: buttons move, and an
+        // old number is another button now
+        const num = /^\s*(?:#|number |button |item )?(\d+)\s*$/i.exec(String(a.target))?.[1];
+        if (num && !ctx.appListShown && !new RegExp(`\\b${num}\\b`).test(plainWords(ctx.userText))) return { result: `Nothing was pressed: ${num} is from an older list, and the numbers have changed. Use the button's name, or a number from this list:\n${await apps.buttonsOf(a.app)}` };
         const found = await apps.findButton(a.app, String(a.target));
         if (!found.pick) return { result: found.text };
         const b = found.pick, where = apps.appName(found.win);
+        const share = action === 'press' && shareStep(b, where);
+        if (share) return runShare(agent, share, ctx, log);
+        const wrong = action === 'press' && wrongButton(b, ctx);
+        if (wrong) return { result: wrong, note: `🚫 Didn't touch your camera ("${b.name}")` };
         if (action === 'fill' && (b.secret || SECRET_FIELD.test(b.name || ''))) return { result: `"${b.name}" in ${where} is a password or secret box. Never fill it: tell Chris to type it himself.` };
         const risky = action === 'fill' ? false : RISKY_WORDS.test(b.name || '') || APP_RISKY.test(b.name || '');
         const summary = action === 'fill' ? `Type "${String(a.text).slice(0, 60)}" into "${b.name || 'a box'}" in ${where}` : `Press "${b.name || `button ${found.n}`}" in ${where}`;
-        if (!await ask(summary, risky)) return refused(summary, ctx);
+        if (!await ask(summary, risky)) { const r = refused(summary, ctx); ctx.appRefused = `${r.result}\nNo other button was pressed either.`; return r; }
         const out = await apps.pressFound(found, action === 'fill' ? String(a.text) : undefined);
         log(out.done, 'app');
         return { result: out.text, note: `🪟 ${out.done.replace(/\.$/, '')}` };
@@ -680,6 +733,7 @@ async function runAppTool(agent, args, ctx, log) {
       case 'do': {
         const list = Array.isArray(a.do) ? a.do.slice(0, 12) : [];
         if (!list.length) return { result: 'Error: do needs the steps, e.g. [{"press":"Chats"},{"fill":"Search","text":"Mum"}].' };
+        if (ctx.appRefused) return { result: ctx.appRefused };
         const done = [];
         const sofar = () => done.join('; ') || 'nothing';
         for (let i = 0; i < list.length; i++) {
@@ -692,9 +746,13 @@ async function runAppTool(agent, args, ctx, log) {
           if (!found.pick) return { result: `Stopped at step ${i + 1} (${isFill ? 'fill' : 'press'} "${target}"). Done before it: ${sofar()}.\n${found.text}` };
           const b = found.pick, where = apps.appName(found.win);
           if (isFill && (b.secret || SECRET_FIELD.test(b.name || ''))) return { result: `Stopped: "${b.name}" in ${where} is a password or secret box; Chris types it himself. Done before it: ${sofar()}.` };
+          const share = !isFill && shareStep(b, where);
+          if (share) { const next = list.slice(i + 1).map((x) => shareStep({ name: String(x?.press ?? '') }, where)).find((x) => x?.screen); const r = await runShare(agent, { ...share, ...(next || {}) }, ctx, log); return { ...r, result: `${r.result} Done before it: ${sofar()}.` }; }
+          const wrong = !isFill && wrongButton(b, ctx);
+          if (wrong) return { result: `${wrong} Done before it: ${sofar()}.`, note: `🚫 Didn't touch your camera ("${b.name}")` };
           const risky = !isFill && (RISKY_WORDS.test(b.name || '') || APP_RISKY.test(b.name || ''));
           const summary = isFill ? `Type "${String(st.text).slice(0, 60)}" into "${b.name || 'a box'}" in ${where}` : `Press "${b.name || `button ${found.n}`}" in ${where}`;
-          if (!await ask(summary, risky)) { const r = refused(summary, ctx); return { ...r, result: `${r.result} Done before it: ${sofar()}.` }; }
+          if (!await ask(summary, risky)) { const r = refused(summary, ctx); ctx.appRefused = `${r.result}\nNo other button was pressed either.`; return { ...r, result: `${r.result} Done before it: ${sofar()}.` }; }
           if (i === list.length - 1) {
             const out = await apps.pressFound(found, isFill ? String(st.text) : undefined);
             done.push(out.done.replace(/\.$/, ''));

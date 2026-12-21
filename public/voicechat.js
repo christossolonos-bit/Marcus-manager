@@ -12,6 +12,7 @@ const SOUNDS_LIKE = {
   jarvis: ['jervis', 'jarvas', 'javis', 'travis'],
   patrick: ['patric', 'patty'],
   emma: ['ema', 'emmy'],
+  newsbot: ['news bot', 'news bots', 'newsbots'],
 };
 /** The words that mean this agent, spoken: its name, its first name, and what it often sounds like. */
 export function spokenNames(agent) {
@@ -66,8 +67,9 @@ const GET = '(?:get me|put me through to|i want|bring)';
  * A hand-over to another agent: { agentId, name, rest } or null. rest is what to say to that agent straight away
  * ("Jarvis, check my email" -> "check my email"). current: the agent being talked to now (no hand-over to it).
  * byName: also "Jarvis, …" (a sentence that starts with another agent's name) counts.
+ * called (Discord calls): also the name alone ("Marcus?") and at the end ("what do you think, Marcus?").
  */
-export function handOver(text, agents = [], current = '', { byName = true } = {}) {
+export function handOver(text, agents = [], current = '', { byName = true, called = false } = {}) {
   const t = norm(text);
   if (!t) return null;
   const words = t.split(' ');
@@ -83,16 +85,33 @@ export function handOver(text, agents = [], current = '', { byName = true } = {}
         if (rest.split(' ').length < 2) rest = '';
         return { agentId: a.id, name: a.name, rest: rest ? restOf(text, rest) : '' };
       }
+      if (called) {
+        if (new RegExp(`^(?:(?:hey|hi|hello|ok|okay|yo|so|um|uh)\\s+){0,2}${nm}(?:\\s+(?:you there|are you there))?$`).test(t)) return { agentId: a.id, name: a.name, rest: '' };
+        const now = agents.find((x) => x.id === current);
+        const toNow = now && spokenNames(now).some((x) => new RegExp(`^(?:(?:hey|hi|ok|okay|so)\\s+)?${x}\\b`).test(t));
+        if (!toNow && calledLast(text, a)) return { agentId: a.id, name: a.name, rest: String(text).trim() };
+      }
       if (byName && words.length >= 2) {
         // "Jarvis, …" / "hey Jarvis …": a sentence that starts with another agent's name
         const lead = new RegExp(`^(?:(?:hey|hi|hello|ok|okay|yo|so|um|uh)\\s+){0,2}${nm}\\s+(.+)$`).exec(t);
-        if (lead && !/^(is|was|said|says|thinks|will|would|can|could|did|does|has|had|and|or)\b/.test(lead[1])) {
+        // "Marcus is cool" is about him; "Marcus, is it late?" and "Marcus can you…" are to him
+        const spoken = new RegExp(`^\\W*(?:(?:hey|hi|hello|ok|okay|yo|so|um|uh)\\W+){0,2}${nm.replace(/ /g, '\\W+')}\\s*[,?!:]`, 'i').test(String(text));
+        const toHim = !/^(and|or)\b/.test(lead?.[1] || '') && (spoken || /^(can|could|will|would|did|do|are|have|were|had) (you|u|we|i)\b/.test(lead?.[1] || ''));
+        if (lead && (toHim || !/^(is|was|said|says|thinks|will|would|can|could|did|does|has|had|and|or)\b/.test(lead[1]))) {
           return { agentId: a.id, name: a.name, rest: restOf(text, lead[1]) };
         }
       }
     }
   }
   return null;
+}
+
+/** The sentence ends by calling this agent: "what do you think, Marcus?" */
+export function calledLast(text, agent) {
+  return spokenNames(agent).some((n) => {
+    const nm = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\W+');
+    return new RegExp(`\\S\\s*,\\s*${nm}\\s*[.?!]*$`, 'i').test(String(text).trim()) || new RegExp(`\\b(?:do you think|do you say|about you|are you there|you agree)\\s+${nm}\\s*[.?!]*$`, 'i').test(String(text).trim());
+  });
 }
 
 // the same words as in the original sentence (with its capitals and punctuation), from where `tail` starts

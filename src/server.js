@@ -14,6 +14,7 @@ import { startDecider } from './decide.js';
 import { startAIEvolution } from './aievolution.js';
 import { initFiles } from './tools/files.js';
 import { requestApproval, decide } from './approvals.js';
+import { handOver } from '../public/voicechat.js';
 import * as rem from './reminders.js';
 import * as rt from './routines.js';
 import { initTeam, status as teamStatus } from './team.js';
@@ -598,9 +599,15 @@ async function discordReply({ text, pictures = [], owner, dm, who, channel, call
   // Chris's own DMs go to Viktor (the main assistant), who can pass work to the other agents.
   // Servers and voice calls stay with the Discord agent (Luna).
   // In a call, Chris may have passed it to another agent (agentId).
-  const agent = call && agentId && store.getAgent(agentId) ? store.getAgent(agentId)
+  let agent = call && agentId && store.getAgent(agentId) ? store.getAgent(agentId)
     : dm && owner ? (store.findAgent(process.env.DISCORD_DM_AGENT || 'main') || store.getAgent('main'))
     : store.findAgent(process.env.DISCORD_AGENT || 'luna') || store.getAgent('main');
+  // Chris writes to another agent by name ("Jarvis, any new email?"): that one answers this message, with its name in front.
+  let sign = '';
+  if (owner && !call && text) {
+    const to = handOver(text, store.listAgents().map((x) => ({ id: x.id, name: x.name })), agent.id, { called: true });
+    if (to && store.getAgent(to.agentId)) { agent = store.getAgent(to.agentId); text = to.rest || 'Hi!'; sign = `**${agent.name}:** `; }
+  }
   // Chris writes while it is working on a task: a correction, not a new message.
   if (owner && text && !pictures.length) {
     const t = steering.get(agent.id);
@@ -633,7 +640,7 @@ async function discordReply({ text, pictures = [], owner, dm, who, channel, call
       voiceChat: call && owner ? 'call' : undefined, // Chris in a call: the agent can end it or pass it on
     });
     broadcast({ type: 'agents' });
-    return reply;
+    return reply && sign + reply;
   } finally {
     if (steer) { steer.closed = true; if (steering.get(agent.id) === steer) steering.delete(agent.id); }
     release();

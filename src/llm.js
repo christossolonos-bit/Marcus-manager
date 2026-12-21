@@ -212,7 +212,7 @@ export async function streamChat(messages, { tier = 'big', models, maxTokens = 7
 function withHandover(messages, { from, said }) {
   const text = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.filter((p) => p.type === 'text').map((p) => p.text).join(' ') : '');
   // Chris's request: his last message in this conversation (labels like "[On Discord…]" left out)
-  const lastUser = [...messages].reverse().find((m) => m.role === 'user' && !/^\[(That was only|Nothing has happened|The request limit|Chris, while you were working)/.test(text(m.content)));
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user' && !/^\[(That was only|Nothing has happened|That is not true|The request limit|Chris, while you were working)/.test(text(m.content)));
   const request = text(lastUser?.content).replace(/^(\[[^\]]*\]\s*)+/, '').replace(/\s+/g, ' ').trim().slice(0, 600);
   const done = messages.slice(messages.indexOf(lastUser) + 1).filter((m) => m.role === 'tool').length;
   const note = `[Handover: ${shortName(from)} was answering this and stopped, so you are taking over the same reply. ` +
