@@ -159,6 +159,7 @@ export const WORK_TOOLS = [
   fn('set_browser_speed', 'Change how you work in the browser when Chris asks: "fast" (shorter waits, several steps at once with browser_do) or "careful" (one step at a time, checking the page after each).', {
     speed: { type: 'string', enum: ['fast', 'careful'] },
   }, ['speed']),
+  fn('browser_show', 'Put your browser window on Chris\'s screen, in front of his other windows (restored if it was minimized; opened if it was closed). Use it when he says "open your browser", "show me your browser" or "bring the browser up" without naming a site. It doesn\'t load anything.', {}),
   fn('browser_tabs', 'List the tabs open in your browser window (numbered).', {}),
   fn('browser_switch_tab', 'Switch to another tab in your browser window (e.g. "go to the YouTube tab", "tab 2"): it comes to the front and you work in it from now on.', {
     tab: { type: 'string', description: 'Tab number from browser_tabs, or words from its title or address' },
@@ -536,7 +537,7 @@ export async function runWorkTool(agent, name, args, ctx) {
     }
     case 'browser_open': case 'browser_look': case 'browser_click': case 'browser_type':
     case 'browser_scroll': case 'browser_back': case 'browser_look_at_screen':
-    case 'browser_do': case 'browser_tabs': case 'browser_switch_tab': case 'browser_close_tab': case 'browser_close': {
+    case 'browser_do': case 'browser_tabs': case 'browser_show': case 'browser_switch_tab': case 'browser_close_tab': case 'browser_close': {
       if (!br.browserAvailable()) return { result: 'No browser (Microsoft Edge) was found on this computer, so the browser tools cannot work.' };
       // Chris has the browser: wait until he gives it back, then show the page as it is now (old item numbers are stale).
       if (br.isHeld()) {
@@ -546,7 +547,14 @@ export async function runWorkTool(agent, name, args, ctx) {
         const p = await br.withBrowser(() => br.look());
         return { result: pageResult(p, 'Chris had the browser and has given it back; this step was NOT done. Here is the page as it is now (new numbers); decide again from it.\n\n') };
       }
-      return br.withBrowser(() => runBrowserTool(agent, name, args, ctx, log));
+      return br.withBrowser(async () => {
+        // Chris wants to see what the agent is looking at: its first browser step in a reply puts the window in front
+        // of his other windows; later steps bring it back if it was minimized. (Not when closing it.)
+        if (!['browser_close', 'browser_close_tab', 'browser_show'].includes(name) && !(name === 'browser_tabs' && !(await br.tabs()).length)) {
+          try { if (ctx.browserShown) await br.keepOnScreen(); else { await br.showWindow(); ctx.browserShown = true; } } catch { /* the step itself will say */ }
+        }
+        return runBrowserTool(agent, name, args, ctx, log);
+      });
     }
     case 'browser_hand_to_chris': {
       if (!br.browserAvailable()) return { result: 'No browser was found on this computer.' };
@@ -823,6 +831,11 @@ async function runBrowserTool(agent, name, args, ctx, log) {
       } finally { ctx.askFirstApproved = prevOk; }
       const p = await br.look();
       return { result: pageResult(p, `Done ${done.length} of ${steps.length} steps:\n${done.join('\n') || '(none)'}${stopped ? `\n${stopped}` : ''}\n\n`), note: done.length > 1 ? `⚡ ${done.length} browser steps in one go` : null };
+    }
+    case 'browser_show': {
+      const w = await br.showWindow();
+      log('Browser window shown', 'browser');
+      return { result: `Your browser window is now on Chris's screen, in front${w.launched ? ' (it was closed, so it opened with an empty tab)' : ''}${w.tab ? `, showing "${w.tab.title}" (${host(w.tab.url)})` : ''}. Tell him it is up.`, note: '🪟 Showed the browser window' };
     }
     case 'browser_tabs': {
       const list = await br.tabs();

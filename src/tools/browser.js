@@ -259,9 +259,26 @@ export async function closeBrowser() {
   return true;
 }
 
+/** While an agent works in the browser: if its window was minimized, it comes back (so Chris sees what it does). */
+export async function keepOnScreen() {
+  if (!await isRunning() || !conn) return;
+  try {
+    const { windowId, bounds } = await send('Browser.getWindowForTarget', { targetId: conn.targetId });
+    if (bounds?.windowState === 'minimized') { await send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } }); await send('Page.bringToFront'); }
+  } catch { /* an older browser */ }
+}
+/** Puts the browser window on Chris's screen: restored if it was minimized, and in front of other windows. */
 export async function showWindow() {
-  await ensure({ front: true });
-  return { ok: true };
+  const launched = await ensure({ front: true });
+  try {
+    const { windowId, bounds } = await send('Browser.getWindowForTarget', { targetId: conn.targetId });
+    const state = bounds?.windowState === 'minimized' ? 'normal' : bounds?.windowState || 'normal';
+    // Windows only lets a window jump in front when it is restored, so minimize and restore it
+    if (!launched) { await send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } }); await sleep(150); }
+    await send('Browser.setWindowBounds', { windowId, bounds: { windowState: state } });
+    await send('Page.bringToFront');
+  } catch { /* an older browser: the tab came to the front at least */ }
+  return { ok: true, launched, tab: (await tabs()).find((t) => t.current) };
 }
 
 export async function open(url) {

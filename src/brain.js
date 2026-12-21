@@ -205,7 +205,7 @@ function parseArgs(call) {
 // "Ask before every action" (agent.askFirst): tools that only look change nothing and go ahead; tools that ask with
 // their own exact words (pressing a named button, opening a page, writing a file) ask there; everything else is
 // asked here, with what it is about to do.
-const LOOK_ONLY = new Set(['end_voice_chat', 'hand_over_voice', 'recall', 'action_log', 'list_files', 'list_reminders', 'list_routines', 'pc_status', 'browser_look', 'browser_tabs', 'find_radio_stations']);
+const LOOK_ONLY = new Set(['end_voice_chat', 'hand_over_voice', 'recall', 'action_log', 'list_files', 'list_reminders', 'list_routines', 'pc_status', 'browser_look', 'browser_tabs', 'browser_show', 'find_radio_stations']);
 const ASKS_ITSELF = new Set(['web_routine', 'web_search', 'read_webpage', 'read_file', 'write_file', 'delete_file', 'set_reminder', 'look_at_screen', 'browser_open', 'browser_click', 'browser_type', 'browser_do']);
 function lookOnlyOrAsksItself(name, args) {
   if (LOOK_ONLY.has(name) || ASKS_ITSELF.has(name)) return true;
