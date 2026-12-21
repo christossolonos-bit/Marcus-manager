@@ -96,7 +96,8 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - **Settings:** `PC_MIC=off` goes back to the browser's recognition; `MIC_PYTHON` picks the Python; `MIC_WHISPER=small.en` the local model; `MIC_NEMOTRON=off` skips Nemotron; `MIC_END_SEC=0.9` how long a pause ends a sentence; `MIC_MIN_LEVEL=0.003` the quietest sound that counts as speech (lower it if a quiet microphone still isn't heard). Quiet sentences are turned up before they are written out. It stops listening half a minute after the last page closes. Holding Space still uses the browser's recognition.
 
 ## The animated desktop theme
-- **When Marcus starts,** your desktop turns into a moving holographic screen, an original design: a breathing core with turning rings, the main agent's name, and live System and Agents panels (processor, graphics card, memory, drive C:, and who is ready or working).
+- **When Marcus starts,** your desktop turns into a moving holographic screen, an original design: an arc reactor in real 3D, the main agent's name, and live System and Agents panels (processor, graphics card, memory, drive C:, and who is ready or working).
+- **The reactor** is a real 3D model (`src/tools/desktop-reactor.ps1`): a steel housing with bolts, ten copper-wound coils over a ring of light, a turning inner ring and a lit core. It sways slowly and leans towards your mouse when you move it over the desktop. Windows' own graphics draw it, so nothing extra is installed. If 3D isn't available, the flat rings are shown instead.
 - **Your shortcuts orbit the core** in groups: Apps, Games, Create, AI & Code, Web & TV, Tools, Files and System (This PC, Recycle Bin, Downloads, Documents, Settings). They are sorted from your Desktop folder by name.
 - **Click a group** and its apps unfold out of the core as glowing tiles with their own icons. Click a tile to open the app. Click the core, right-click, press Esc or click empty space to fold them back.
 - **Everything opens inside the theme:**
@@ -105,7 +106,7 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
   - **Apps and other files** open in their own program. Programs can't be drawn inside the theme, so the theme brings their window in instead: it's moved into the middle of the screen, between the widgets, with a glowing frame and its name around it. The frame follows the window and lets every click through. It hides while the window is minimised, maximised or full screen (games), and goes when the window closes.
 - **Widgets:** the assistant's page, on the desktop. Drag a widget by its title bar, and "—" folds it. Their places are kept in `data/desktop-widgets.json`.
   - **Chat:** talk to any agent (pick one at the top). Replies stream in and are spoken (🔊 turns that off). Approvals appear as buttons. Typing while it works adds a correction, and Esc or Stop ends the reply.
-  - **Agents · live:** who is thinking, working, replying or waiting, on what (for example "Searching the web · 16s"), and for whom. Click an agent to talk to it. The core breathes faster while anyone works.
+  - **Agents · live:** who is thinking, working, replying or waiting, on what (for example "Searching the web · 16s"), and for whom. Click an agent to talk to it. The reactor turns faster and glows brighter while anyone works.
   - **System:** processor, graphics card, memory and drive C:. **Thoughts:** the agents' latest thoughts.
   - The widgets don't count as an open page: with only them connected, reminders still go to Discord as before.
 - **Moving a shortcut to another group:** add it to `data/desktop-groups.json`, for example `{ "Blender 5.1": "Games", "AuthorHub": "Create" }`.

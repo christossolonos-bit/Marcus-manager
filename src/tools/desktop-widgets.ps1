@@ -454,6 +454,7 @@ function Show-Agents {
   $busy = $script:live.Count -gt 0
   if ($busy -ne $script:coreBusy) {
     $script:coreBusy = $busy
+    if ($reactor) { Set-ReactorBusy $busy }
     $ba2 = if ($busy) { Anim 0.9 1.12 0.8 $true } else { Anim 0.94 1.06 2.6 $true }; $ba2.AutoReverse = $true
     $breath.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $ba2); $breath.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $ba2)
   }

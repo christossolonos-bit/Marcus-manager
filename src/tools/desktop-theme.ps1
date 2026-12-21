@@ -123,7 +123,7 @@ $white = [System.Windows.Media.Color]::FromRgb(230, 250, 255)
 $font = New-Object System.Windows.Media.FontFamily 'Bahnschrift, Segoe UI'
 function Anim($from, $to, [double]$secs, [bool]$forever = $false, [double]$delay = 0, [bool]$ease = $true) {
   $a = New-Object System.Windows.Media.Animation.DoubleAnimation($from, $to, (New-Object System.Windows.Duration ([TimeSpan]::FromSeconds($secs))))
-  if ($forever) { $a.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever }
+  if ($forever) { $a.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever; [System.Windows.Media.Animation.Timeline]::SetDesiredFrameRate($a, 30) } # slow, endless movement: 30 a second is smooth, and lighter
   if ($delay) { $a.BeginTime = [TimeSpan]::FromSeconds($delay) }
   if ($ease -and -not $forever) { $e = New-Object System.Windows.Media.Animation.CubicEase; $e.EasingMode = 'EaseOut'; $a.EasingFunction = $e }
   $a
@@ -196,14 +196,30 @@ $mask.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.W
 $gridRect.OpacityMask = $mask
 [void]$root.Children.Add($gridRect)
 
-# the turning rings
+# the arc reactor in 3D; if it can't be built, or the graphics card can't draw 3D, the flat rings take its place
 $R = 300 * $k
-foreach ($spec in @(@(1.30, 1, 50, $null, 0), @(1.22, 1.2, 90, @(40, 6, 4, 6), 220), @(1.06, 1, 60, $null, 0), @(1.0, 2, 130, @(1, 3), -160), @(0.82, 9, 120, @(18, 10), 90), @(0.62, 1, 110, $null, 0), @(0.50, 14, 80, @(4, 2.5), -60), @(0.44, 3, 190, @(2, 5), 40), @(0.36, 1.5, 160, $null, 0))) {
+$reactor = $null
+if (([System.Windows.Media.RenderCapability]::Tier -shr 16) -ge 1) {
+  try { . (Join-Path $PSScriptRoot 'desktop-reactor.ps1'); $reactor = New-Reactor } catch { $reactor = $null; if ($Snapshot) { Write-Host "reactor: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)" } }
+}
+# the turning rings
+$ringSpecs = @(@(1.30, 1, 50, $null, 0), @(1.22, 1.2, 90, @(40, 6, 4, 6), 220), @(1.06, 1, 60, $null, 0), @(1.0, 2, 130, @(1, 3), -160), @(0.82, 9, 120, @(18, 10), 90), @(0.62, 1, 110, $null, 0), @(0.50, 14, 80, @(4, 2.5), -60), @(0.44, 3, 190, @(2, 5), 40), @(0.36, 1.5, 160, $null, 0))
+foreach ($spec in $ringSpecs) {
+  if ($reactor -and $spec[0] -lt 1) { continue } # the reactor is there
   $e = Ring ($R * $spec[0]) ($spec[1] * $k) $spec[2] $spec[3]
   [void]$root.Children.Add($e)
   if ($spec[4]) { Spin $e $spec[4] }
 }
-# the core: a soft glow that breathes
+if ($reactor) {
+  # a wide glow on the wall behind it
+  $halo = New-Object System.Windows.Shapes.Ellipse; $halo.Width = 3.1 * $R; $halo.Height = $halo.Width; $halo.IsHitTestVisible = $false
+  $hb = New-Object System.Windows.Media.RadialGradientBrush
+  foreach ($s in @(0, 120), @(0.55, 95), @(0.68, 44), @(1, 0)) { $hb.GradientStops.Add((New-Object System.Windows.Media.GradientStop (Col $s[1]), $s[0])) }
+  $hb.Freeze(); $halo.Fill = $hb; Place $halo ($cx - $halo.Width / 2) ($cy - $halo.Height / 2)
+  [void]$root.Children.Add($halo); [void]$root.Children.Add($reactor)
+  Start-ReactorSway; Set-ReactorBusy $false; Start-ReactorMouse
+}
+# the core: a soft glow that breathes (over the reactor's own core; also what you click to fold things back)
 $core = New-Object System.Windows.Controls.Grid
 $core.Width = 2 * $R * 0.34; $core.Height = $core.Width
 Place $core ($cx - $core.Width / 2) ($cy - $core.Height / 2)
@@ -213,7 +229,7 @@ $cg.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.Win
 $cg.GradientStops.Add((New-Object System.Windows.Media.GradientStop $hot, 0.12))
 $cg.GradientStops.Add((New-Object System.Windows.Media.GradientStop (Col 110), 0.35))
 $cg.GradientStops.Add((New-Object System.Windows.Media.GradientStop (Col 0), 1.0))
-$coreGlow.Fill = $cg
+$coreGlow.Fill = $cg; if ($reactor) { $coreGlow.Opacity = 0.35 }
 $core.Children.Add($coreGlow) | Out-Null
 $core.Cursor = [System.Windows.Input.Cursors]::Hand
 $core.Background = [System.Windows.Media.Brushes]::Transparent
@@ -450,6 +466,12 @@ Update-Info
 Start-Widgets
 if (-not $KeepIcons) { Show-DesktopIcons $false }
 $timer.Start()
+# once it is up: a still of the reactor, for the wallpaper underneath (wallpaper.ps1 draws it in)
+if ($reactor -and $InfoFile) {
+  $still = New-Object System.Windows.Threading.DispatcherTimer; $still.Interval = [TimeSpan]::FromSeconds(2.5)
+  $still.Add_Tick({ $still.Stop(); try { Save-ReactorPicture $reactor (Join-Path (Split-Path $InfoFile) "reactor-$($Accent.TrimStart('#').ToLower()).png") } catch { } })
+  $still.Start()
+}
 # testing: open a program from the theme after 3 s (its frame is checked from outside)
 if ($TestOpen) { $to = New-Object System.Windows.Threading.DispatcherTimer; $to.Interval = [TimeSpan]::FromSeconds(3); $to.Add_Tick({ $to.Stop(); Open-InApp $TestOpen 'Test app' }); $to.Start() }
 if ($Snapshot) {

@@ -52,8 +52,22 @@ public static class Hud {
       for (float x = cx % cell; x < W; x += cell) using (var p = new Pen(A((int)(26 - 20 * Math.Abs(x - cx) / W), ac), 1)) g.DrawLine(p, x, 0, x, H);
       for (float y = cy % cell; y < H; y += cell) using (var p = new Pen(A((int)(26 - 20 * Math.Abs(y - cy) / H), ac), 1)) g.DrawLine(p, 0, y, W, y);
 
-      // the core: a soft glow
       float R = 300 * k;
+      // the theme's 3D reactor, from the picture it saved of itself (none yet: the flat rings below)
+      string reactor = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(file)), "reactor-" + accentHex.TrimStart('#').ToLower() + ".png");
+      bool solid = System.IO.File.Exists(reactor);
+      if (solid) {
+        cy = H * 0.47f; float hr = R * 1.55f;
+        using (var path = new GraphicsPath()) {
+          path.AddEllipse(cx - hr, cy - hr, 2 * hr, 2 * hr);
+          using (var pg = new PathGradientBrush(path) { CenterColor = A(110, ac), SurroundColors = new[] { A(0, ac) }, FocusScales = new PointF(0.4f, 0.4f) }) g.FillPath(pg, path);
+        }
+        using (var p = new Pen(A(60, ac), 1f * k)) foreach (float r in new[] { R * 1.06f, R * 1.22f, R * 1.30f }) g.DrawEllipse(p, cx - r, cy - r, 2 * r, 2 * r);
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic; float rw = 2 * R * 0.88f * 1.12f;
+        using (var img = Image.FromFile(reactor)) g.DrawImage(img, cx - rw / 2, cy - rw / 2, rw, rw);
+      }
+      if (!solid) {
+      // the core: a soft glow
       for (int i = 14; i > 0; i--) {
         float r = R * 0.34f * i / 14f;
         using (var b = new SolidBrush(A((int)(10 + 4 * (14 - i)), ac))) g.FillEllipse(b, cx - r, cy - r, 2 * r, 2 * r);
@@ -86,6 +100,8 @@ public static class Hud {
         double t = (rot + 45 + i * 90) * Math.PI / 180; float r = R * 1.13f;
         float x = cx + (float)Math.Cos(t) * r, y = cy + (float)Math.Sin(t) * r, s = 7 * k;
         using (var b = new SolidBrush(A(240, hot))) g.FillPolygon(b, new[] { new PointF(x, y - s), new PointF(x + s, y), new PointF(x, y + s), new PointF(x - s, y) });
+      }
+
       }
 
       // the name and its line
