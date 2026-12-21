@@ -274,7 +274,8 @@ export async function showWindow() {
     const { windowId, bounds } = await send('Browser.getWindowForTarget', { targetId: conn.targetId });
     const state = bounds?.windowState === 'minimized' ? 'normal' : bounds?.windowState || 'normal';
     // Windows only lets a window jump in front when it is restored, so minimize and restore it
-    if (!launched) { await send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } }); await sleep(150); }
+    if (launched) await sleep(800); // a new window: let it finish opening first
+    await send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } }); await sleep(150);
     await send('Browser.setWindowBounds', { windowId, bounds: { windowState: state } });
     await send('Page.bringToFront');
   } catch { /* an older browser: the tab came to the front at least */ }

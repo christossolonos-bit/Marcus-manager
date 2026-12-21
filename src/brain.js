@@ -11,7 +11,7 @@ import { takePlace } from './team.js';
 import * as actions from './actions.js';
 import { pickForPrompt, recall } from './memory.js';
 import { listRoutines, deleteRoutine, scheduleLabel } from './routines.js';
-import { getSpeed, youtubeState, youtubeKnown, tabs as browserTabs, look as browserLook, withBrowser } from './tools/browser.js';
+import { getSpeed, youtubeState, youtubeKnown, tabs as browserTabs, look as browserLook, withBrowser, showWindow } from './tools/browser.js';
 import { discordStatus, ownerCalls } from './discord.js';
 import { callSummary, inCall } from './discordVoice.js';
 
@@ -416,6 +416,16 @@ const ASKS_ABOUT_PAGE = /\b(look at (your|the|my) (browser|page|screen|tab)|(wha
 // "open youtube.com in your browser": the page from before would only look like it is done already
 const GOING_SOMEWHERE = /\b(open|go to|go on|navigate|search( for)?|look up|new tab)\b/i;
 const PAGE_WORDS = /\b(click|tap|press|choose|pick|select|(stop|pause|play|resume|mute|unmute) (it|the|this|that)|go back|go forward|(the|this|that|a|next|first|second|third|last) (video|page|tab|link|button|result)|comments?|subscribe|scroll|reload|refresh)\b/i;
+// "open your browser", "show me the browser", "bring it up" (no site named): the server puts the window on screen
+// itself, before the model answers. (Models kept answering "I'm already in the browser" instead of using a tool.)
+const SHOW_WINDOW = /\b(open|show|bring|pull|put|get|let me see)\b[^.?!]{0,40}\b(your|the|ur|my)?\s*(browser|edge)( window)?\b/i;
+const YES_SHOW = /^(yes|yeah|yep|ok(ay)?|sure|please|go on|do it)\b[^.?!]{0,30}\b(bring|show|open|pull|put)\b/i;
+const NAMES_SITE = /(https?:\/\/|www\.|\b[a-z0-9-]+\.(com|co\.uk|org|net|io|gr|tv)\b|\b(go to|search|look up|youtube|google|video|channel)\b)/i;
+function wantsWindow(text, agent) {
+  if (NAMES_SITE.test(text)) return false;
+  if (SHOW_WINDOW.test(text)) return true;
+  return YES_SHOW.test(text) && /\bbrowser\b/i.test(agent.turns.at(-1)?.reply || '');
+}
 async function openTabLine() {
   const list = await browserTabs().catch(() => []);
   const t = list.find((x) => x.current) || list.at(-1);
@@ -545,13 +555,22 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   if (memPick?.touched) store.saveAgent(agent.id);
   // "look at your browser", "what do you see", "one of my videos you see": the page as it is now comes with the
   // message, so the answer is about the real page, never from memory
-  const fresh = browser && !pub && !routine && ASKS_ABOUT_PAGE.test(userText) && !GOING_SOMEWHERE.test(userText) ? await pageNow() : '';
+  const early = [];
+  let shownLine = '';
+  if (!from && !pub && !routine && wantsWindow(userText, agent)) {
+    try {
+      const w = await withBrowser(showWindow);
+      shownLine = `[Done for you just now, before this reply: your browser window is on Chris's screen, in front of his other windows${w.launched ? ' (it was closed, so it opened)' : ''}${w.tab ? `, showing "${w.tab.title}" (${w.tab.url})` : ''}. Tell him in a few words that it is up on his screen. Don't say you were "already in the browser".]`;
+      early.push('🪟 Showed the browser window'); onEvent?.({ type: 'note', text: early[0] });
+    } catch (e) { console.warn('[show browser]', e.message); }
+  }
+  const fresh = !shownLine && browser && !pub && !routine && ASKS_ABOUT_PAGE.test(userText) && !GOING_SOMEWHERE.test(userText) ? await pageNow() : '';
   // anything else about the page ("click the third video", "pause it"): which page is open, so the agent looks and acts
-  const openOn = !fresh && browser && !pub && !routine && PAGE_WORDS.test(userText) ? await openTabLine() : '';
+  const openOn = !shownLine && !fresh && browser && !pub && !routine && PAGE_WORDS.test(userText) ? await openTabLine() : '';
   const messages = [
     { role: 'system', content: systemPrompt(agent, pub, memPick) },
     ...historyMessages(agent, pub),
-    { role: 'user', content: from ? `[Message from ${from}, on Chris's behalf]\n${userContent}` : `${fresh ? `${fresh}\n\n` : openOn ? `${openOn}\n\n` : ''}${voiceChat ? SPOKEN : ''}${userContent}` },
+    { role: 'user', content: from ? `[Message from ${from}, on Chris's behalf]\n${userContent}` : `${shownLine ? `${shownLine}\n\n` : fresh ? `${fresh}\n\n` : openOn ? `${openOn}\n\n` : ''}${voiceChat ? SPOKEN : ''}${userContent}` },
   ];
   // Model size: research jobs get the big model; otherwise the agent's setting (main: big, helpers: small).
   // (Research needs the big model even without the browser: small models lose track of many sources.)
@@ -569,7 +588,7 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   const ctx = { who, signal, onEvent: sendEvent, sources: [], changed: false, userText, checkText, direct: !from && !routine, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id], cards: !!cards, voiceChat }; // cards: approval cards can be shown (the page)
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
-  const steps = [], notes = [];
+  const steps = [], notes = [...early];
   let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false;
 
   try {
