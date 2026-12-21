@@ -89,6 +89,10 @@ def by_whisper(pcm):
 
 def transcribe(pcm):
     t = time.time()
+    # a quiet microphone: turn the sentence up (at most 30 times) so the speech models hear it clearly
+    peak = int(np.abs(pcm.astype(np.int32)).max()) or 1
+    if peak < 16000:
+        pcm = np.clip(pcm.astype(np.float32) * min(30.0, 16000 / peak), -32768, 32767).astype(np.int16)
     text, via = None, 'nemotron'
     if nemotron and time.time() >= nemotron_rest_until:
         text = by_nemotron(pcm)
@@ -156,14 +160,15 @@ def main():
         name = sd.query_devices(kind='input')['name']
         say(ready=True, device=name, gpu=dev == 'cuda', nemotron=bool(nemotron))
 
-    floor = 0.004                 # background noise level, learned as it goes
+    floor = 0.001                 # background noise level, learned as it goes
+    MIN_LEVEL = float(os.environ.get('MIC_MIN_LEVEL', '0.003'))  # quiet headsets (and noise gates) sit far below 0.01
     pre, cur, quiet, talking = [], [], 0, False
     while True:
         b = blocks.get()
         if paused.is_set():
             pre, cur, talking = [], [], False; continue
         rms = float(np.sqrt(np.mean((b.astype(np.float32) / 32768) ** 2)))
-        loud = rms > max(floor * 3.0, 0.01)
+        loud = rms > max(floor * 4.0, MIN_LEVEL)
         if not talking:
             floor = floor * 0.98 + rms * 0.02 if not loud else floor
             pre.append(b); pre = pre[-PRE_ROLL:]

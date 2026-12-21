@@ -744,11 +744,13 @@ async function runBrowserTool(agent, name, args, ctx, log) {
       const page = await br.look().catch(() => null);
       const summary = `Click "${label.slice(0, 60)}"${page ? ` on ${host(page.url)}` : ''}`;
       if (!await ok(summary, risky, risky ? 'This button may send, buy, submit or change something, so it needs your OK every time. You can watch the browser window.' : '')) return refused(summary, ctx);
-      const p = await br.click(args.item, { pick, label: i.label });
+      let p = await br.click(args.item, { pick, label: i.label });
+      // a send / post button: the site takes a moment to post and clear the box, so look again once it has
+      if (risky) { await new Promise((r) => setTimeout(r, 2500)); p = await br.look().catch(() => p); }
       log(`Browser click: ${label.slice(0, 80)} (now ${p.url})`, 'browser');
       const said = page ? br.itemLabel(page.items[Number(args.item) - 1]) : '';
       if (said) brr.rememberBrowserStep({ op: 'click', label: said, at: page.url, ...(risky ? { risky: true } : {}) });
-      return { result: pageResult(p), note: `🖱 Clicked "${label.slice(0, 50)}"` };
+      return { result: pageResult(p, `You clicked "${label.slice(0, 60)}": the click went through.${risky ? ' If that was a post, send or comment button, it has been posted or sent unless the page below shows an error; never click it again to make sure (that posts it twice). A text box marked [empty] has been cleared.' : ''} The page now:\n\n`), note: `🖱 Clicked "${label.slice(0, 50)}"` };
     }
     case 'browser_type': {
       const i = await br.info(args.item);

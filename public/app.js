@@ -904,7 +904,9 @@ $('usageBtn').onclick = async () => {
 // Pictures come from /api/browser/live, only while this view is open (nothing is saved).
 const liveView = (() => {
   const box = $('liveView'), img = $('liveImg'), empty = $('liveEmpty'), title = $('liveTitle');
-  let on = false, seq = 0, dismissed = false, url = null, loop = 0;
+  // it opens by itself only when Chris has turned Watch on (remembered); closing it turns that off again
+  let on = false, seq = 0, dismissed = localStorage.getItem('watch') !== 'on', url = null, loop = 0;
+  const remember = (yes) => { dismissed = !yes; localStorage.setItem('watch', yes ? 'on' : 'off'); };
   const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
   async function poll(my) {
     while (on && my === loop) {
@@ -949,7 +951,7 @@ const liveView = (() => {
     const asked = held && h.reason && h.reason !== 'Chris took over';
     reasonEl.hidden = !held;
     reasonEl.textContent = asked ? `✋ Your turn: ${h.reason}. Tap the picture to click; press ▶ Give back when done.` : '✋ You have the browser. Tap the picture to click; press ▶ Give back when done.';
-    if (held) { dismissed = false; show(); box.classList.add('big'); }
+    if (held) { show(); box.classList.add('big'); } // his turn: it shows even with Watch off, just this once
   }
   holdBtn.onclick = () => post(held ? '/api/browser/release' : '/api/browser/hold').then((r) => r.json()).then(setHold);
   img.onclick = (e) => {
@@ -977,10 +979,10 @@ const liveView = (() => {
     else if (b.dataset.scroll) post('/api/browser/remote', { action: 'scroll', direction: b.dataset.scroll });
     else if (b.dataset.back) post('/api/browser/remote', { action: 'back' });
   };
-  $('liveClose').onclick = () => { dismissed = true; hide(); };
+  $('liveClose').onclick = () => { remember(false); hide(); };
   $('liveBig').onclick = () => box.classList.toggle('big');
-  $('watchBtn').onclick = () => { if (on) { dismissed = true; hide(); } else { dismissed = false; show(); } $('header')?.classList.remove('menu-open'); };
-  // opens by itself when an agent starts using the browser, unless Chris closed it
+  $('watchBtn').onclick = () => { if (on) { remember(false); hide(); } else { remember(true); show(); } $('header')?.classList.remove('menu-open'); };
+  // opens by itself when an agent starts using the browser, if Chris has Watch on
   return { auto() { if (!dismissed) show(); }, show, hide, setHold };
 })();
 

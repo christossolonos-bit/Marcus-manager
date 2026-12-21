@@ -68,8 +68,14 @@ async function launch() {
   throw new Error('The browser window did not start.');
 }
 
+// the browser's tab list sends titles HTML-escaped ("MARVEL&#39;S"): turn them back into plain text
+const unescape = (t) => String(t || '').replace(/&(#\d+|#x[\da-f]+|amp|lt|gt|quot|apos|nbsp);/gi, (m, c) => {
+  const k = c.toLowerCase();
+  if (k[0] === '#') return String.fromCodePoint(k[1] === 'x' ? parseInt(k.slice(2), 16) : Number(k.slice(1)));
+  return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }[k];
+});
 async function pages() {
-  return (await debugJson('/json/list')).filter((t) => t.type === 'page' && !t.url.startsWith('devtools://'));
+  return (await debugJson('/json/list')).filter((t) => t.type === 'page' && !t.url.startsWith('devtools://')).map((t) => ({ ...t, title: unescape(t.title) }));
 }
 
 function attach(target) {
@@ -308,6 +314,11 @@ const LOOK = (max) => {
     if (tag === 'input' && ['checkbox', 'radio'].includes(type)) extra = e.checked ? ' [ticked]' : ' [not ticked]';
     else if (tag === 'select') extra = ` [chosen: ${clean(e.options[e.selectedIndex]?.text)}; options: ${[...e.options].slice(0, 12).map((o) => clean(o.text)).join(' | ')}]`;
     else if ((tag === 'input' || tag === 'textarea') && type !== 'password' && e.value && !['submit', 'button'].includes(type)) extra = ` [contains: "${clean(e.value).slice(0, 60)}"]`;
+    // what is in a text box right now, so a posted comment isn't mistaken for one still waiting in the box
+    else if (kind === 'text box' && tag !== 'input' && tag !== 'textarea') {
+      const now = clean(e.innerText);
+      extra = now && now !== label && now !== place ? ` [contains: "${now.slice(0, 60)}"]` : ' [empty]';
+    } else if (kind.endsWith(' box') && kind !== 'PASSWORD box' && (tag === 'input' || tag === 'textarea') && !e.value) extra = ' [empty]';
     else if (['submit', 'button'].includes(type) && e.value) label = label || clean(e.value);
     n++;
     e.setAttribute('data-ai-n', String(n));
