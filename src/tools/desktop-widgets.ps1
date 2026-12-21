@@ -497,6 +497,8 @@ function On-Event($ev) {
     'live' {
       if ($ev.state -eq 'ready') { $script:live.Remove([string]$ev.agentId) } else { $script:live[[string]$ev.agentId] = $ev }
       Show-Agents; Update-ChatStatus
+      # a reply finished somewhere else (the page, the microphone, Discord): show the conversation as it is now
+      if ($ev.state -eq 'ready' -and [string]$ev.agentId -eq $script:chatAgent -and -not ($script:turn -and $script:turn.agentId -eq $script:chatAgent)) { Load-History }
     }
     'team' { $script:waiting = @($ev.waiting); Show-Agents }
     'agents' { Load-Agents }

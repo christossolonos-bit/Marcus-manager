@@ -38,7 +38,8 @@ def main():
         except ValueError:
             continue
         try:
-            state = f"Chris asked: {str(q.get('request', ''))[:1500]}\nProposed step: {str(q.get('step', ''))[:400]}"
+            # the end matters most (what Chris says now comes last, after the earlier exchanges)
+            state = f"The conversation:\n{str(q.get('request', ''))[-1800:]}\nProposed step: {str(q.get('step', ''))[:400]}"
             r = agent.system_one(state, QUESTION)
             say({"id": q.get("id"), "p": round(float(r["answers"]["fits"]["noul"]), 4)})
         except Exception as e:

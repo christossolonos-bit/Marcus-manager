@@ -24,6 +24,8 @@ let speed = 'fast'; // 'fast': shorter waits and several steps at once; 'careful
 export function initBrowser(dataDir) {
   profileDir = path.join(dataDir, 'browser-profile');
   settingsFile = path.join(dataDir, 'settings.json');
+  ytFile = path.join(dataDir, 'youtube-account.json');
+  try { ytKnown = JSON.parse(fs.readFileSync(ytFile, 'utf8')); } catch { /* not read yet */ }
   try { speed = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).browserSpeed === 'careful' ? 'careful' : 'fast'; } catch { /* default */ }
   port = Number(process.env.BROWSER_DEBUG_PORT || 9333);
   exe = process.env.BROWSER_PATH || EDGE_PATHS.find((p) => fs.existsSync(p)) || '';
@@ -267,7 +269,7 @@ export async function open(url) {
 }
 
 const LOOK = (max) => {
-  const sel = 'a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=option],[role=switch],[role=combobox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const sel = 'a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=option],[role=switch],[role=combobox],[role=searchbox],[role=textbox],[contenteditable=""],[contenteditable=true],[tabindex="0"]';
   document.querySelectorAll('[data-ai-n]').forEach((e) => e.removeAttribute('data-ai-n'));
   const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
   const visible = (e) => {
@@ -276,11 +278,18 @@ const LOOK = (max) => {
     const st = getComputedStyle(e);
     return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) > 0.05;
   };
+  // what is on screen comes first, then what is nearest to it, so a long page (YouTube) never hides what Chris sees
+  // a focusable area inside a link or button is the same item, counted once
+  const extraOnly = (e) => e.matches('[tabindex="0"]') && !e.matches(sel.replace(',[tabindex="0"]', ''));
+  const all = [...document.querySelectorAll(sel)].filter((e) => visible(e) && !e.closest('[aria-hidden=true]') && !(extraOnly(e) && e.parentElement?.closest('a[href],button,[role=button],[role=link]')));
+  const gap = (e) => { const r = e.getBoundingClientRect(); return r.bottom < 0 ? -r.bottom : r.top > innerHeight ? r.top - innerHeight : 0; };
+  const chosen = new Set(all.map((e, i) => [e, gap(e), i]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).slice(0, max).map((x) => x[0]));
   const items = [];
   let n = 0;
-  for (const e of document.querySelectorAll(sel)) {
-    if (items.length >= max) break;
-    if (!visible(e) || e.closest('[aria-hidden=true]')) continue;
+  const areas = [];
+  for (const e of all) {
+    if (!chosen.has(e)) continue;
+    if (extraOnly(e)) { if (areas.some((p) => p.contains(e))) continue; areas.push(e); }
     const tag = e.tagName.toLowerCase();
     const type = (e.getAttribute('type') || '').toLowerCase();
     const role = e.getAttribute('role');
@@ -293,6 +302,7 @@ const LOOK = (max) => {
     else if (tag === 'select') kind = 'dropdown';
     else if (tag === 'textarea' || e.isContentEditable) kind = 'text box';
     else if (tag === 'input') kind = type === 'password' ? 'PASSWORD box' : ['checkbox', 'radio'].includes(type) ? type : ['submit', 'button', 'reset', 'image'].includes(type) ? 'button' : `${type || 'text'} box`;
+    else if (role === 'textbox') kind = 'text box';
     else kind = role || 'button';
     let extra = '';
     if (tag === 'input' && ['checkbox', 'radio'].includes(type)) extra = e.checked ? ' [ticked]' : ' [not ticked]';
@@ -307,7 +317,11 @@ const LOOK = (max) => {
   }
   const text = clean(document.body?.innerText || '').slice(0, 7000);
   const scroll = Math.round(scrollY / Math.max(1, document.documentElement.scrollHeight - innerHeight) * 100) || 0;
-  return { title: document.title, url: location.href, text, items, scroll };
+  // what the page's video or sound is really doing (the player's own time label can be stale)
+  const t2 = (s) => Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : 'live';
+  const media = [...document.querySelectorAll('video,audio')].filter((v) => v.duration > 0 && (v.tagName === 'AUDIO' || v.getBoundingClientRect().width > 80)).slice(0, 3)
+    .map((v) => `${v.tagName === 'VIDEO' ? 'video' : 'sound'} ${v.ended ? 'finished' : v.paused ? 'paused' : 'PLAYING'} at ${t2(v.currentTime)} of ${t2(v.duration)}${v.muted ? ' (muted)' : ''}`);
+  return { title: document.title, url: location.href, text, items, scroll, media };
 };
 
 export async function look() {
@@ -341,21 +355,54 @@ export async function info(n) {
   return i;
 }
 
-export async function click(n) {
+/**
+ * Tags item n before anything else can renumber the page (another look, an approval card while the page changes).
+ * Returns the tag for click/type, or null if there is no item n.
+ */
+export async function markItem(n) {
+  await ensure();
+  return evaluate((num, tag) => {
+    const e = document.querySelector(`[data-ai-n="${num}"]`);
+    if (!e) return null;
+    document.querySelectorAll(`[data-ai-pick]`).forEach((x) => x.removeAttribute('data-ai-pick'));
+    e.setAttribute('data-ai-pick', tag);
+    return tag;
+  }, Number(n), `p${Date.now().toString(36)}`);
+}
+
+// The chosen item, by its tag (or its number). Pages like YouTube reuse a box for another video while you wait, so
+// when it no longer says what it said (label), the item that does is used instead; none: null.
+const FIND = (num, pick, label) => {
+  const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const say = (e) => clean(e.getAttribute('aria-label') || e.innerText || e.value || e.getAttribute('title') || '').slice(0, 120);
+  let e = (pick && document.querySelector(`[data-ai-pick="${pick}"]`)) || document.querySelector(`[data-ai-n="${num}"]`);
+  if (label && (!e || say(e) !== label)) {
+    e = [...document.querySelectorAll('a[href],button,input,textarea,select,summary,[role],[tabindex],[contenteditable]')].find((x) => say(x) === label && x.getBoundingClientRect().width > 1) || null;
+    if (!e) return 'gone';
+  }
+  if (!e) return null;
+  document.querySelectorAll('[data-ai-act]').forEach((x) => x.removeAttribute('data-ai-act'));
+  e.setAttribute('data-ai-act', '1');
+  return 'ok';
+};
+
+export async function click(n, { pick, label } = {}) {
   await ensure();
   const before = new Set((await pages()).map((t) => t.id));
-  const box = await evaluate((num) => {
-    const e = document.querySelector(`[data-ai-n="${num}"]`);
+  const found = await evaluate(FIND.toString(), Number(n), pick || '', label || '');
+  if (found === 'gone') throw new Error(`The page changed: "${String(label).slice(0, 60)}" isn't there any more. Look at the page again (browser_look) and choose from the new numbers.`);
+  const box = found && await evaluate(() => {
+    const e = document.querySelector('[data-ai-act]');
     if (!e) return null;
     if (e.tagName === 'A' && e.target && e.target !== '_self') e.target = '_self';
     e.scrollIntoView({ block: 'center', inline: 'center' });
     const r = e.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width };
-  }, Number(n));
+  });
   if (!box) throw new Error(`There is no item [${n}] on the page now. Use browser_look to see the current numbers.`);
   await sleep(150);
   const hit = await evaluate((num, x, y) => {
-    const e = document.querySelector(`[data-ai-n="${num}"]`);
+    const e = document.querySelector('[data-ai-act]');
     const at = document.elementFromPoint(x, y);
     return !!(e && at && (e === at || e.contains(at) || at.contains(e)));
   }, Number(n), box.x, box.y);
@@ -364,19 +411,21 @@ export async function click(n) {
       await send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
     }
   } else {
-    await evaluate((num) => document.querySelector(`[data-ai-n="${num}"]`)?.click(), Number(n));
+    await evaluate(() => document.querySelector('[data-ai-act]')?.click());
   }
   await followNewTab(before);
   await settle(8000);
   return look();
 }
 
-export async function type(n, text, { submit = false, clear = true } = {}) {
+export async function type(n, text, { submit = false, clear = true, pick } = {}) {
   await ensure();
-  const kind = await evaluate((num, value, wipe) => {
-    const e = document.querySelector(`[data-ai-n="${num}"]`);
+  let kind = await evaluate((num, value, wipe, tag) => {
+    const e = (tag && document.querySelector(`[data-ai-pick="${tag}"]`)) || document.querySelector(`[data-ai-n="${num}"]`);
     if (!e) return null;
     e.scrollIntoView({ block: 'center' });
+    // a box that only shows a hint until it is clicked (YouTube's "Add a comment..."): click it first
+    if (e.tagName !== 'SELECT' && !e.matches('input,textarea') && !e.isContentEditable) return 'click';
     if (e.tagName === 'SELECT') {
       const want = value.toLowerCase();
       const opt = [...e.options].find((o) => o.text.trim().toLowerCase() === want) || [...e.options].find((o) => o.text.toLowerCase().includes(want));
@@ -392,8 +441,25 @@ export async function type(n, text, { submit = false, clear = true } = {}) {
       else document.execCommand('selectAll');
     }
     return 'text';
-  }, Number(n), String(text), clear);
+  }, Number(n), String(text), clear, pick || '');
   if (!kind) throw new Error(`There is no item [${n}] on the page now. Use browser_look to see the current numbers.`);
+  if (kind === 'click') {
+    const mark = await evaluate((num, tag) => { const e = (tag && document.querySelector(`[data-ai-pick="${tag}"]`)) || document.querySelector(`[data-ai-n="${num}"]`); if (e) e.setAttribute('data-ai-typing', '1'); return !!e; }, Number(n), pick || '');
+    if (mark) await click(n, { pick });
+    await sleep(600);
+    kind = await evaluate((wipe) => {
+      const ok = (x) => x && (x.matches('input:not([type=hidden]),textarea') || x.isContentEditable) && x.getBoundingClientRect().width > 2;
+      const was = document.querySelector('[data-ai-typing]');
+      was?.removeAttribute('data-ai-typing');
+      let box = ok(document.activeElement) ? document.activeElement : null;
+      for (let up = was, i = 0; !box && up && i < 6; up = up.parentElement, i++) box = [...up.querySelectorAll('[contenteditable=""],[contenteditable=true],textarea,input:not([type=hidden])')].find(ok) || null;
+      if (!box) return 'nobox';
+      box.focus();
+      if (wipe) document.execCommand('selectAll');
+      return 'text';
+    }, clear);
+    if (kind === 'nobox') throw new Error('Clicking that box opened nothing to type in. If the site needs a sign-in to comment, ask Chris to sign in with the 🌐 Browser button.');
+  }
   if (kind === 'nooption') throw new Error(`That dropdown has no option matching "${text}".`);
   if (kind === 'text') {
     if (clear) await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 }).then(() => send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Delete', code: 'Delete', windowsVirtualKeyCode: 46 }));
@@ -422,9 +488,17 @@ export async function scroll(direction = 'down') {
 
 export async function back() {
   await ensure();
+  const was = (await look()).url;
   await evaluate(() => history.back());
   await settle(8000);
-  return look();
+  const p = await look();
+  // nothing real before this page (a site like YouTube changes its filters without a history step): stay
+  if (/^(about:blank|chrome:\/\/newtab|edge:\/\/newtab|about:newtab)/.test(p.url) && !/^about:/.test(was)) {
+    await send('Page.navigate', { url: was });
+    await settle(8000);
+    return { ...(await look()), stayed: true };
+  }
+  return p;
 }
 
 /** A JPEG of what the window shows now, as a data URL (for the vision model). */
@@ -577,8 +651,11 @@ export async function exportCookies(domains, file) {
 
 // ---------- the YouTube account (so the agents know who they comment or like as) ----------
 let ytState = null; // { signedIn, name, handle, at }
+let ytFile = '', ytKnown = null, ytAsked = 0; // ytKnown: the account last read ({ name, handle, at }), kept in data/
 /** The last known YouTube sign-in of the agents' browser, or null if never checked. */
 export const youtubeState = () => ytState;
+/** The YouTube account the browser was signed in to when it was last read (name, @handle), or null. */
+export const youtubeKnown = () => ytKnown;
 
 /** Sends one DevTools command over a WebSocket and waits for its answer. */
 function cdpOnce(wsUrl, method, params = {}, ms = 8000) {
@@ -630,6 +707,7 @@ export async function youtubeAccount() {
     await cdpOnce(webSocketDebuggerUrl, 'Target.closeTarget', { targetId }).catch(() => {});
   }
   ytState = { signedIn: true, name, handle, at: Date.now() };
+  if (handle) { ytKnown = { name, handle, at: Date.now() }; try { fs.writeFileSync(ytFile, JSON.stringify(ytKnown)); } catch { /* not kept */ } }
   return ytState;
 }
 
@@ -639,6 +717,8 @@ export async function refreshYoutubeSignIn() {
   if (now == null) return ytState;
   if (now !== !!ytState?.signedIn) ytState = { signedIn: now, at: Date.now() }; // the account changed: name unknown until checked
   else if (ytState) ytState.at = Date.now();
+  // signed in, but which channel isn't known yet: read it in a background tab (at most every 30 minutes)
+  if (now && !ytState?.handle && Date.now() - ytAsked > 30 * 60000) { ytAsked = Date.now(); youtubeAccount().catch(() => {}); }
   return ytState;
 }
 

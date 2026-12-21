@@ -29,7 +29,10 @@ export function voiceIdFor(name) {
 /** Cleans text for speaking: no markdown, links or code. */
 function speakable(text) {
   // No markdown is ever read aloud: links keep their words, bullets and symbols go.
-  return text.replace(/```[\s\S]*?```/g, ' ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+  return text.replace(/```[\s\S]*?```/g, ' ')
+    // a table: its header row and |---| line are not read; each row is read as one short sentence
+    .replace(/^[^\n]*\|[^\n]*\n\s*\|?\s*:?-{2,}[-:| ]*\n/gm, '').replace(/^\s*\|?\s*:?-{2,}[-:| ]*$/gm, '')
+    .replace(/^\s*\|(.+)\|\s*$/gm, (_, row) => row.split('|').map((c) => c.trim()).filter(Boolean).join(', ') + '.').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/(\d)\s*\*\s*(?=\d)/g, '$1 times ')
     .replace(/^\s*[-*•]\s+/gm, '').replace(/[*_#`>|~•]/g, '')
     .replace(/([^.!?:;,\s])[ \t]*\n/g, '$1.\n') // a line break is a pause: end the line with a full stop
