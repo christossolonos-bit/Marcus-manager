@@ -21,7 +21,9 @@ let attachment = null;     // { dataUrl } photo waiting to be sent
 
 // ---------------- status / orb ----------------
 function setStatus(text) { els.status.textContent = text; }
+let lastVoiceAt = 0;        // when the agent's voice last played (the PC mic hears the speakers too)
 function refreshOrb() {
+  if (tts.active()) lastVoiceAt = Date.now();
   els.orb.className = 'orb' + (voice.hearing ? ' listening' : tts.active() ? ' speaking' : busy ? ' thinking' : '');
   if (!busy && !tts.active()) setStatus(voice.mode === 'handsfree' ? 'Listening (hands-free)' : 'Ready');
 }
@@ -289,6 +291,50 @@ els.speakToggle.onchange = () => {
   if (!els.speakToggle.checked) tts.stop();
 };
 
+// ---------------- the PC microphone (hands-free through the server) ----------------
+const pcMic = (() => {
+  let st = { available: false, on: false, ready: false };
+  const words = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}' ]/gu, ' ').split(/\s+/).filter((w) => w.length > 1);
+  /** The speakers' own sound coming back: most of what was heard is in the reply just spoken. */
+  function echo(text) {
+    if (!tts.active() && Date.now() - lastVoiceAt > 2500) return false;
+    const said = new Set(words([...els.messages.querySelectorAll('.msg.assistant')].slice(-2).map((m) => m.textContent).join(' ')));
+    const heard = words(text);
+    if (!heard.length) return true;
+    return heard.filter((w) => said.has(w)).length / heard.length >= 0.6;
+  }
+  async function heard(ev) {
+    if (voice.mode !== 'handsfree' || !st.on) return;
+    if (echo(ev.text)) return;
+    // one open page handles each sentence
+    const r = await fetch('/api/mic/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: ev.id }) }).catch(() => null);
+    if (!r?.ok) return;
+    voice.hearing = false;
+    // talking over the agent: its voice stops (a task keeps going and takes this as a correction)
+    if (tts.active()) tts.stop();
+    voice.submit(ev.text);
+  }
+  return {
+    available: () => st.available && !st.error,
+    use: () => voice.mode === 'handsfree' && st.available && !st.error,
+    set(on) { fetch('/api/mic', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }) }).catch(() => {}); },
+    event(ev) {
+      if (ev.type === 'mic') {
+        const was = st; st = ev;
+        if (ev.error && !was.error && voice.mode === 'handsfree') {
+          setStatus('PC microphone failed, using the browser\'s instead'); console.warn('pc mic:', ev.error);
+          voice.setMode('handsfree');
+        }
+        // the page opened (or the server restarted) with hands-free on: listen again
+        if (ev.available && !ev.on && voice.mode === 'handsfree') this.set(true);
+        els.micBtn.title = ev.available && !ev.error ? `Hands-free voice with the PC microphone${ev.device ? ` (${ev.device})` : ''} — it keeps listening while an agent works. Or hold Space.` : 'Hands-free voice (or hold Space)';
+      }
+      if (ev.type === 'mic-speaking' && voice.mode === 'handsfree') { voice.hearing = ev.on; refreshOrb(); }
+      if (ev.type === 'heard') heard(ev);
+    },
+  };
+})();
+
 // ---------------- speech recognition (hands-free or hold Space) ----------------
 const voice = (() => {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -339,16 +385,21 @@ const voice = (() => {
     refreshOrb();
   };
 
-  function start() { if (!running) { try { rec.start(); } catch { /* already starting */ } } }
+  function start() { if (pcMic.use()) return; if (!running) { try { rec.start(); } catch { /* already starting */ } } }
   function setMode(mode) {
     state.mode = mode;
     els.micBtn.classList.toggle('rec', mode === 'handsfree');
+    // hands-free listens with the PC microphone when the server has it (it keeps hearing while an agent works);
+    // holding Space still uses this recognizer
+    if (pcMic.available()) pcMic.set(mode === 'handsfree');
+    if (mode === 'handsfree' && pcMic.available()) { refreshOrb(); return; }
     if (mode === 'handsfree' || mode === 'ptt') start();
     else if (mode === 'ptt-release') { if (running) rec.stop(); else { state.mode = 'off'; submitHeard(); } }
     else { clearTimeout(timer); finals = ''; if (running) rec.abort(); }
     refreshOrb();
   }
   state.setMode = setMode;
+  state.submit = (text) => { finals = text; submitHeard(); };
   return state;
 })();
 
@@ -1042,6 +1093,7 @@ function listenForEvents() {
     if (ev.type === 'routine') showRoutine(ev);
     if (ev.type === 'thought') thoughts.add(ev, true);
     if (ev.type === 'team') showTeam(ev);
+    if (ev.type === 'mic' || ev.type === 'mic-speaking' || ev.type === 'heard') pcMic.event(ev);
     if (ev.type === 'browser-hold') liveView.setHold(ev);
     if (ev.type === 'settings' && ev.browserSpeed) $('speedPick').value = ev.browserSpeed;
   };

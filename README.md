@@ -85,6 +85,13 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - **Lock screen:** if Windows locks when the screens go off, they come back on at the lock screen, and you sign in yourself.
 - **Settings:** `WAKE_WORD=off` turns it off, `WAKE_IDLE_SEC=60` changes how long you must be away before it listens, and `WAKE_CONFIDENCE=0.72` sets how sure it must be when you say only the name. Each wake is noted in the activity log.
 
+## Hands-free with the PC microphone
+- **What it does:** press 🎙 on the page and Marcus listens with your PC's own microphone instead of the browser's. He keeps hearing you whichever window is in front and while an agent is working. What you say mid-task goes in as a "↪ while working" correction, and talking over a spoken reply stops the voice.
+- **Speech to text:** NVIDIA's Nemotron ASR (free trial at build.nvidia.com, with your NVIDIA key) when NVIDIA has it running; otherwise faster-whisper on your graphics card, which takes about a tenth of a second a sentence. Nemotron rests 30 minutes after it fails to answer.
+- **Needs:** Python with `sounddevice`, `numpy` and `faster-whisper`, plus `nvidia-riva-client` for Nemotron (`python -m pip install --user nvidia-riva-client`).
+- **Echo:** with speakers, sentences that mostly repeat the reply just spoken are ignored. A headset avoids the problem.
+- **Settings:** `PC_MIC=off` goes back to the browser's recognition; `MIC_PYTHON` picks the Python; `MIC_WHISPER=small.en` the local model; `MIC_NEMOTRON=off` skips Nemotron; `MIC_END_SEC=0.9` how long a pause ends a sentence. It stops listening half a minute after the last page closes. Holding Space still uses the browser's recognition.
+
 ## The animated desktop theme
 - **When Marcus starts,** your desktop turns into a moving holographic screen, an original design: a breathing core with turning rings, the main agent's name, and live System and Agents panels (processor, graphics card, memory, drive C:, and who is ready or working).
 - **Your shortcuts orbit the core** in groups: Apps, Games, Create, AI & Code, Web & TV, Tools, Files and System (This PC, Recycle Bin, Downloads, Documents, Settings). They are sorted from your Desktop folder by name.

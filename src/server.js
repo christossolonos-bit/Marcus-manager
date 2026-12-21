@@ -24,6 +24,7 @@ import { initBrowserRoutines } from './tools/browser-routines.js';
 import { initPc, readings } from './tools/pc.js';
 import { startWallpaper } from './tools/wallpaper.js';
 import { startWakeWord } from './tools/wake.js';
+import { initMic, micState, setMic, pauseMic } from './tools/mic.js';
 import { initActions } from './actions.js';
 import { initMemory, warmUp } from './memory.js';
 import { initDiscord, discordEnabled, discordStatus, dmOwner, initGuests } from './discord.js';
@@ -74,6 +75,15 @@ const clients = new Set();
 const themeClients = new Set();
 function broadcast(obj) { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const c of clients) c.write(line); for (const c of themeClients) c.write(line); }
 onHoldChange((h) => broadcast({ type: 'browser-hold', ...h }));
+// the PC microphone (hands-free): what it hears goes to the open pages; the first page to claim a sentence handles it
+initMic(broadcast);
+const micClaims = new Map();
+let micIdle = null;
+function pagesChanged() {
+  // no page open for half a minute: stop listening (the page turns it back on when it opens with hands-free on)
+  clearTimeout(micIdle);
+  if (!clients.size && micState().on) micIdle = setTimeout(() => { if (!clients.size) setMic(false); }, 30_000);
+}
 // who is working and who is waiting for a turn (3 at a time), for the sidebar
 initTeam((st) => broadcast({ type: 'team', ...st }));
 
@@ -424,6 +434,19 @@ async function route(req, res) {
 
   if (method === 'POST' && pathname === '/api/chat') return handleChat(req, res);
   // A correction while the agent is working on a task: added before its next step instead of stopping it.
+  if (method === 'POST' && pathname === '/api/mic') {
+    const b = await readBody(req);
+    if (b.pause !== undefined) { pauseMic(!!b.pause); return sendJson(res, 200, micState()); }
+    return sendJson(res, 200, setMic(!!b.on));
+  }
+  if (method === 'POST' && pathname === '/api/mic/claim') {
+    const { id } = await readBody(req);
+    const key = String(id || '');
+    if (!key || micClaims.has(key)) return sendJson(res, 409, { ok: false });
+    micClaims.set(key, Date.now());
+    for (const [k, t] of micClaims) if (Date.now() - t > 600_000) micClaims.delete(k);
+    return sendJson(res, 200, { ok: true });
+  }
   if (method === 'POST' && pathname === '/api/steer') {
     const { agentId, text } = await readBody(req);
     const t = steering.get(String(agentId || 'main'));
@@ -496,12 +519,13 @@ async function route(req, res) {
     const theme = new URL(req.url, 'http://x').searchParams.get('client') === 'theme';
     const set = theme ? themeClients : clients;
     set.add(res);
+    if (!theme) { pagesChanged(); res.write(`data: ${JSON.stringify(micState())}\n\n`); }
     res.write(`data: ${JSON.stringify({ type: 'team', ...teamStatus() })}\n\n`);
     for (const [agentId, l] of Object.entries(liveState())) res.write(`data: ${JSON.stringify({ type: 'live', agentId, ...l })}\n\n`);
     // results of routines that ran while no page was open (shown, not spoken)
     if (!theme) for (const item of unseen.splice(0)) res.write(`data: ${JSON.stringify({ ...item, late: true })}\n\n`);
     const ping = setInterval(() => res.write(': ping\n\n'), 25000);
-    req.on('close', () => { clearInterval(ping); set.delete(res); });
+    req.on('close', () => { clearInterval(ping); set.delete(res); if (!theme) pagesChanged(); });
     return;
   }
   if (method === 'POST' && (m = pathname.match(/^\/api\/approvals\/([a-f0-9]{12})$/))) {
