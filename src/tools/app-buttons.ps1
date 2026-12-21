@@ -15,6 +15,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 # real screen pixels on every monitor (the screen helper draws the button numbers in the same pixels)
 . (Join-Path $PSScriptRoot 'native.ps1')
+Use-NativeCalls -Name 'kids' -Namespace 'Kids' -Class 'Win' -Members 'public delegate bool CB(System.IntPtr h, System.IntPtr l); [DllImport("user32.dll")] public static extern bool EnumChildWindows(System.IntPtr p, CB cb, System.IntPtr l); [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);'
 Use-NativeCalls -Name 'dpi' -Namespace 'Dpi' -Class 'Aware' -Members '[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
 try { if (-not [Dpi.Aware]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))) { [void][Dpi.Aware]::SetProcessDPIAware() } } catch { [void][Dpi.Aware]::SetProcessDPIAware() }
 
@@ -53,10 +54,36 @@ function Get-Windows {
   }
 }
 
-function Get-Buttons($hwnd, $max) {
+# Some apps (File Explorer, WhatsApp and other WinUI / WebView2 apps) don't pass their content up to the top window:
+# it is only found by asking their child windows. Those are asked too when the top window shows almost nothing.
+function Find-In($hwnd, $cond, $few) {
   $root = $AE::FromHandle([IntPtr][long]$hwnd)
+  # a minimized window shows nothing (all of it counts as off screen): bring it back first (a window command, not input)
+  $wp = $null
+  if ($root.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$wp) -and $wp.Current.WindowVisualState -eq 'Minimized') {
+    $wp.SetWindowVisualState('Normal'); Start-Sleep -Milliseconds 500
+  }
   $act = $cr.Activate()
-  try { $found = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $wanted) } finally { $act.Dispose() }
+  try {
+    $found = @($root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond))
+    if ($found.Count -ge $few) { return $found }
+    # the same item can come back through a child window under another id: also match it by name and place
+    $seen = @{}; foreach ($e in $found) { $seen[($e.GetRuntimeId() -join '.')] = 1; $seen["$($e.Cached.Name)|$($e.Cached.BoundingRectangle)"] = 1 }
+    $kids = New-Object System.Collections.ArrayList
+    [void][Kids.Win]::EnumChildWindows([IntPtr][long]$hwnd, { param($h, $l) [void]$kids.Add($h); $true }, [IntPtr]::Zero)
+    foreach ($h in $kids) {
+      try { $more = $AE::FromHandle($h).FindAll([System.Windows.Automation.TreeScope]::Subtree, $cond) } catch { continue }
+      foreach ($e in $more) {
+        $k = $e.GetRuntimeId() -join '.'; $k2 = "$($e.Cached.Name)|$($e.Cached.BoundingRectangle)"
+        if (-not $seen[$k] -and -not $seen[$k2]) { $seen[$k] = 1; $seen[$k2] = 1; $found += $e }
+      }
+    }
+    return $found
+  } finally { $act.Dispose() }
+}
+
+function Get-Buttons($hwnd, $max) {
+  $found = Find-In $hwnd $wanted 15
   $script:last = @()
   $out = @()
   foreach ($e in $found) {
@@ -88,9 +115,7 @@ $textCond = New-Object System.Windows.Automation.AndCondition(
     (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::Header)),
     (New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $CT::StatusBar))))))
 function Get-Texts($hwnd, $max) {
-  $root = $AE::FromHandle([IntPtr][long]$hwnd)
-  $act = $cr.Activate()
-  try { $found = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $textCond) } finally { $act.Dispose() }
+  $found = Find-In $hwnd $textCond 5
   $out = @()
   foreach ($e in $found) {
     if ($out.Count -ge $max) { break }

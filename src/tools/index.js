@@ -88,16 +88,17 @@ export const WORK_TOOLS = [
     routine: { type: 'string' },
   }, ['routine']),
   fn('app', 'Work the apps on Chris\'s PC (Discord, Spotify, OBS, Settings, File Explorer, any program) by their buttons, like numbered items on a web page, without the mouse, keyboard or screenshots. Use it when Chris names an app and something to do in it: "open Discord" (open), "share my screen" / "open stream" (press "Share Your Screen"), "choose screen 1", "go live", "mute", "open the general channel". ' +
-    'windows: the open apps. read: the text an app shows (its display, labels, messages). open: start an app (its Start-menu name, a program, file or link) and list its buttons. buttons: the numbered list of what can be pressed in an app (app: its program or a word of its window title; find: words to narrow it). press: press, select, toggle or open one (app; target: the number from the last list, or the button\'s name or Chris\'s words for it); when it answers with choices, pick the one that fits his words and press again with the number, or ask him. fill: put text in a box (app; target; text); never a password box. ' +
+    'windows: the open apps. read: the text an app shows (its display, labels, messages). open: start an app (its Start-menu name, a program, file or link) and list its buttons. buttons: the numbered list of what can be pressed in an app (app: its program or a word of its window title; find: words to narrow it). press: press, select, toggle or open one (app; target: the number from the last list, or the button\'s name or Chris\'s words for it); when it answers with choices, pick the one that fits his words and press again with the number, or ask him. fill: put text in a box (app; target; text); never a password box. do: several presses and fills in one go when you know the names (app; do: the steps), much faster than one at a time. ' +
     'save: keep what was opened and pressed in the last 15 minutes as an app routine (name; steps: only the last N), e.g. "save that as go live". run: do a saved app routine (name). routines: list them. delete: remove one (name). ' +
     'Pressing something that sends, posts, calls, goes live, deletes or closes asks Chris on a card first. Your own browser window is better for websites: use the browser tools there.', {
-    action: { type: 'string', enum: ['windows', 'open', 'buttons', 'read', 'press', 'fill', 'save', 'run', 'routines', 'delete'] },
+    action: { type: 'string', enum: ['windows', 'open', 'buttons', 'read', 'press', 'fill', 'do', 'save', 'run', 'routines', 'delete'] },
     app: { type: 'string', description: 'open: its Start-menu name, program, file or link; others: its program (discord, spotify) or a word of its window title' },
     target: { type: 'string', description: 'press/fill: the number from the list, or the button\'s name (or Chris\'s words for it)' },
     text: { type: 'string', description: 'fill: the text to put in the box' },
     find: { type: 'string', description: 'buttons: only those whose name has these words' },
     name: { type: 'string', description: 'save/run/delete: the app routine\'s name' },
     steps: { type: 'number', description: 'save: only the last N steps' },
+    do: { type: 'array', description: 'do: several steps in one go, in order, in that app (fast: no new list between them). Each is {"press": "a button\'s name"} or {"fill": "a box\'s name", "text": "..."}, e.g. [{"press":"Chats"},{"fill":"Search","text":"Mum"},{"press":"Mum"}]. It stops at the first step that fails and says why.', items: { type: 'object' } },
   }, ['action']),
   fn('web_routine', 'Browser routines: steps done in your browser window, saved under a name and done again later, like app routines. You CAN learn browser steps this way: when Chris asks you to record, remember, learn or save what you just did in the browser, use save. ' +
     'save: keep what was opened, clicked and typed in the browser in the last 15 minutes as a browser routine (name; steps: only the last N), when Chris says "save that as check my orders" right after you did it in the browser. ' +
@@ -512,7 +513,7 @@ export async function runWorkTool(agent, name, args, ctx) {
       return { result: `"${r.title}" will run as soon as this reply is finished; its result appears in ${store.getAgent(r.agentId)?.name || 'its agent'}'s chat. Tell Chris that briefly.`, note: `🔁 Running now: ${r.title}` };
     }
     case 'web_routine': return runWebRoutine(agent, args, ctx, log);
-    case 'app': return ['buttons', 'read', 'press', 'fill', 'run'].includes(String(args?.action)) ? whileLooking(() => runAppTool(agent, args, ctx, log)) : runAppTool(agent, args, ctx, log);
+    case 'app': return ['buttons', 'read', 'press', 'fill', 'do', 'run'].includes(String(args?.action)) ? whileLooking(() => runAppTool(agent, args, ctx, log)) : runAppTool(agent, args, ctx, log);
     case 'look_at_screen': {
       const summary = 'Look at your screen';
       if (!await permit(ctx, agent, { key: 'screen', category: 'screen', risky: false, summary })) return refused(summary, ctx);
@@ -676,6 +677,34 @@ async function runAppTool(agent, args, ctx, log) {
         log(out.done, 'app');
         return { result: out.text, note: `🪟 ${out.done.replace(/\.$/, '')}` };
       }
+      case 'do': {
+        const list = Array.isArray(a.do) ? a.do.slice(0, 12) : [];
+        if (!list.length) return { result: 'Error: do needs the steps, e.g. [{"press":"Chats"},{"fill":"Search","text":"Mum"}].' };
+        const done = [];
+        const sofar = () => done.join('; ') || 'nothing';
+        for (let i = 0; i < list.length; i++) {
+          const st = list[i] || {};
+          const isFill = st.fill !== undefined;
+          const target = String(isFill ? st.fill : st.press ?? st.target ?? '');
+          if (!target) return { result: `Step ${i + 1} has no press or fill name. Done so far: ${sofar()}.` };
+          if (isFill && st.text === undefined) return { result: `Step ${i + 1} (fill "${target}") has no text. Done so far: ${sofar()}.` };
+          const found = await apps.findButton(a.app, target);
+          if (!found.pick) return { result: `Stopped at step ${i + 1} (${isFill ? 'fill' : 'press'} "${target}"). Done before it: ${sofar()}.\n${found.text}` };
+          const b = found.pick, where = apps.appName(found.win);
+          if (isFill && (b.secret || SECRET_FIELD.test(b.name || ''))) return { result: `Stopped: "${b.name}" in ${where} is a password or secret box; Chris types it himself. Done before it: ${sofar()}.` };
+          const risky = !isFill && (RISKY_WORDS.test(b.name || '') || APP_RISKY.test(b.name || ''));
+          const summary = isFill ? `Type "${String(st.text).slice(0, 60)}" into "${b.name || 'a box'}" in ${where}` : `Press "${b.name || `button ${found.n}`}" in ${where}`;
+          if (!await ask(summary, risky)) { const r = refused(summary, ctx); return { ...r, result: `${r.result} Done before it: ${sofar()}.` }; }
+          if (i === list.length - 1) {
+            const out = await apps.pressFound(found, isFill ? String(st.text) : undefined);
+            done.push(out.done.replace(/\.$/, ''));
+            log(`App steps in ${where}: ${sofar()}`, 'app');
+            return { result: `All ${list.length} steps done: ${sofar()}.\n${out.text}`, note: `🪟 ${list.length} steps in ${where}` };
+          }
+          done.push(await apps.pressQuick(found, isFill ? String(st.text) : undefined));
+        }
+        return { result: sofar() };
+      }
       case 'save': return { result: apps.saveAppRoutine(a.name, a.steps), note: a.name ? `💾 Saved app routine: ${a.name}` : undefined };
       case 'routines': {
         const list = apps.appRoutines();
@@ -692,7 +721,7 @@ async function runAppTool(agent, args, ctx, log) {
         return { result: out, note: `▶️ ${out.split('\n')[0]}` };
       }
       case 'delete': return { result: apps.deleteAppRoutine(a.name), note: `🗑️ App routine: ${a.name}` };
-      default: return { result: 'Error: action is windows, open, buttons, press, fill, save, run, routines or delete.' };
+      default: return { result: 'Error: action is windows, open, buttons, press, fill, do, save, run, routines or delete.' };
     }
   }
 }

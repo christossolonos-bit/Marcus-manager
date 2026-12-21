@@ -189,6 +189,15 @@ export async function findButton(appWanted, target) {
     : `No button "${target}" in ${appName(win)} right now.\n${listText(win, buttons)}` };
 }
 
+/** A step in the middle of several (app do): pressed or filled, then a short wait; no new list yet. */
+export async function pressQuick({ win, pick: b, n }, fill) {
+  if (fill !== undefined && b.secret) throw new Error('that is a password box: Chris types passwords himself');
+  const r = fill !== undefined ? await call('fill', { n: b.n, text: fill }) : await call('press', { n: b.n });
+  remember(fill !== undefined ? { op: 'fill', app: appName(win), name: b.name, kind: b.kind, aid: b.aid, text: fill } : { op: 'press', app: appName(win), name: b.name, kind: b.kind, aid: b.aid });
+  await sleep(600);
+  return `${r.how} "${b.name || `button ${n}`}"${fill !== undefined ? `: "${fill}"` : ''}`;
+}
+
 /** Presses (or fills) the button findButton picked. */
 export async function pressFound({ win, pick: b, n }, fill) {
   if (fill !== undefined && b.secret) throw new Error('that is a password box: Chris types passwords himself');
