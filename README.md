@@ -79,6 +79,12 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - **Browser routines:** the same for Marcus's browser window. After he has done something there (opened a site, clicked, typed a search), "save that as check my orders" keeps those steps, and "do check my orders" does them again. Items are found by what they say, not by their numbers, so it still works when a page changes a little. Passwords are never typed or kept, and a routine that clicks something that sends, buys, posts or deletes asks you on a card every time. A routine that doesn't start by opening a site runs on whatever page is open, so a routine can work on any page. They're saved in `data/browser-routines/`.
 - **Credit:** adapted from [OpenSteward](https://github.com/seed0001/jarvis-fast) (MIT License, © 2026 seed0001 and the OpenSteward contributors): `src/tools/app-buttons.ps1` and `src/tools/apps.js`.
 
+## Wake word for the screens
+- **What it does:** when your screens have gone to standby, say "Hey Marcus", "Marcus, wake up" or "Marcus, I'm back" and they come back on, exactly as you left them. Marcus nudges the mouse by one pixel and back, as if you had touched it.
+- **Private:** it uses Windows' own offline speech recognizer, so no sound leaves the PC, and it only listens after a minute without the mouse or keyboard. While you use the PC, it doesn't listen at all. It answers to the main agent's name.
+- **Lock screen:** if Windows locks when the screens go off, they come back on at the lock screen, and you sign in yourself.
+- **Settings:** `WAKE_WORD=off` turns it off, `WAKE_IDLE_SEC=60` changes how long you must be away before it listens, and `WAKE_CONFIDENCE=0.72` sets how sure it must be when you say only the name. Each wake is noted in the activity log.
+
 ## The animated desktop theme
 - **When Marcus starts,** your desktop turns into a moving holographic screen, an original design: a breathing core with turning rings, the main agent's name, and live System and Agents panels (processor, graphics card, memory, drive C:, and who is ready or working).
 - **Your shortcuts orbit the core** in groups: Apps, Games, Create, AI & Code, Web & TV, Tools, Files and System (This PC, Recycle Bin, Downloads, Documents, Settings). They are sorted from your Desktop folder by name.

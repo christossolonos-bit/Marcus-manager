@@ -23,6 +23,7 @@ import { initApps } from './tools/apps.js';
 import { initBrowserRoutines } from './tools/browser-routines.js';
 import { initPc, readings } from './tools/pc.js';
 import { startWallpaper } from './tools/wallpaper.js';
+import { startWakeWord } from './tools/wake.js';
 import { initActions } from './actions.js';
 import { initMemory, warmUp } from './memory.js';
 import { initDiscord, discordEnabled, discordStatus, dmOwner, initGuests } from './discord.js';
@@ -637,6 +638,11 @@ async function aieReply({ text, who, owner, room, recent, call }) {
 server.listen(cfg.port, '127.0.0.1', () => {
   console.log(`${cfg.name} is live on http://localhost:${cfg.port}`);
   // the HUD wallpaper (Chris's own comes back when the server stops)
+  // the wake word: "Hey Marcus" turns the screens back on after they went to standby
+  startWakeWord({
+    names: () => [store.getAgent('main')?.name, cfg.name],
+    onWake: (phrase) => { store.logActivity('main', 'pc', `Screens woken by voice ("${phrase}")`); broadcast({ type: 'woken', phrase }); },
+  });
   startDecider(); // Laya, the second opinion on the agents' steps (loads in the background)
   // Luna on AI Evolution, once its key is in .env (AIEVOLUTION_KEY)
   startAIEvolution({ reply: aieReply, name: () => (store.findAgent(process.env.AIE_AGENT || process.env.DISCORD_AGENT || 'luna') || store.getAgent('main')).name });
