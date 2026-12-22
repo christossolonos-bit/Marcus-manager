@@ -22,7 +22,37 @@ const places = new Map(); // guild or channel id -> name
 export const placeName = (id) => places.get(id) || null;
 /** A member's name if it's already known (no request). */
 export const knownName = (guild, user) => names.get(`${guild}:${user}`) || null;
-let commandHook = null, voiceStateHook = null;
+const guildIds = new Set(); // the servers the bot is in
+const voiceChannels = new Map(); // voice channel id -> { guild, name, position, parent, limit }
+const parents = new Map(); // category id -> position
+let mapHook = null, speakingHook = null, commandHook = null, voiceStateHook = null;
+/** Called whenever the picture that voiceMap() gives may have changed. */
+export function setVoiceMapHook(fn) { mapHook = fn; }
+/** Who is talking right now, in a call the bot is in: fn(userId, on). */
+export function setSpeakingHook(fn) { speakingHook = fn; }
+export const speakingNow = (user, on) => { if (user) speakingHook?.(user, on); };
+function noteChannel(c, guild) {
+  if (c.type === 4) parents.set(c.id, c.position ?? 0);
+  if (c.type === 2) voiceChannels.set(c.id, { guild, name: c.name, position: c.position ?? 0, parent: c.parent_id || null, limit: c.user_limit || 0 }); else voiceChannels.delete(c.id);
+}
+/** Every voice channel in the bot's servers with the people in it: { connected, bot, guilds: [{ id, name, channels: [{ id, name, limit, people }] }] }. */
+export function voiceMap() {
+  const list = [...guildIds].map((id) => ({
+    id, name: places.get(id) || 'Server',
+    channels: [...voiceChannels].filter(([, c]) => c.guild === id).sort(([, a], [, b]) => (parents.get(a.parent) ?? -1) - (parents.get(b.parent) ?? -1) || a.position - b.position).map(([cid, c]) => ({
+      id: cid, name: c.name, limit: c.limit,
+      people: [...(voiceStates.get(id) || new Map())].filter(([, v]) => v.channel === cid).map(([uid, v]) => ({ id: uid, name: names.get(`${id}:${uid}`) || 'Someone', me: owners.has(uid), self: uid === me?.id, bot: v.bot, muted: !!v.muted, live: !!v.live })),
+    })),
+  })).filter((g) => g.channels.length);
+  return { connected: discordStatus().connected, bot: me?.id || null, guilds: list };
+}
+/** The call Chris is in right now ({ guild, channel }) or null. */
+export function ownerVoice() { for (const [guild, users] of voiceStates) for (const [id, v] of users) if (owners.has(id)) return { guild, channel: v.channel }; return null; }
+/** The address of someone's profile picture, if the bot sees them in a voice channel. */
+export function faceUrl(user) {
+  if (!/^\d{5,25}$/.test(user)) return null;
+  for (const [, users] of voiceStates) { const v = users.get(user); if (v) return v.avatar ? `https://cdn.discordapp.com/avatars/${user}/${v.avatar}.png?size=128` : `https://cdn.discordapp.com/embed/avatars/${(BigInt(user) >> 22n) % 6n}.png`; } return null;
+}
 export function setCommandHook(fn) { commandHook = fn; }
 export function setVoiceStateHook(fn) { voiceStateHook = fn; }
 export const botId = () => me?.id;
@@ -86,9 +116,12 @@ function trackVoice(d) {
   if (!voiceStates.has(d.guild_id)) voiceStates.set(d.guild_id, new Map());
   const g = voiceStates.get(d.guild_id);
   const before = g.get(d.user_id)?.channel || null;
-  if (d.channel_id) g.set(d.user_id, { channel: d.channel_id, bot: !!d.member?.user?.bot });
+  const old = g.get(d.user_id);
+  if (d.channel_id) g.set(d.user_id, { channel: d.channel_id, bot: d.member?.user ? !!d.member.user.bot : !!old?.bot, muted: d.self_mute || d.mute || d.self_deaf || d.deaf, live: !!d.self_stream, avatar: d.member?.user ? d.member.user.avatar : old?.avatar });
   else g.delete(d.user_id);
   if (d.member) names.set(`${d.guild_id}:${d.user_id}`, d.member.nick || d.member.user?.global_name || d.member.user?.username);
+  else if (d.channel_id && !names.has(`${d.guild_id}:${d.user_id}`)) memberName(d.guild_id, d.user_id).then(() => mapHook?.());
+  mapHook?.();
   return before;
 }
 
@@ -226,8 +259,13 @@ function connect(url) {
       if (t === 'RESUMED') retry = 0;
       if (t === 'MESSAGE_CREATE') handle(d).catch((err) => console.error('[discord]', err.message));
       if (t === 'INTERACTION_CREATE') interaction(d).catch((err) => console.error('[discord]', err.message));
-      if (t === 'GUILD_CREATE') { places.set(d.id, d.name); for (const c of d.channels || []) places.set(c.id, c.name); }
-      if (t === 'CHANNEL_CREATE' || t === 'CHANNEL_UPDATE') places.set(d.id, d.name);
+      if (t === 'GUILD_CREATE') {
+        places.set(d.id, d.name); guildIds.add(d.id); voiceStates.set(d.id, new Map()); // a new connection starts from what Discord says now
+        for (const c of d.channels || []) { places.set(c.id, c.name); noteChannel(c, d.id); } mapHook?.();
+      }
+      if (t === 'GUILD_DELETE' && !d.unavailable) { guildIds.delete(d.id); voiceStates.delete(d.id); mapHook?.(); }
+      if (t === 'CHANNEL_CREATE' || t === 'CHANNEL_UPDATE') { places.set(d.id, d.name); noteChannel(d, d.guild_id); mapHook?.(); }
+      if (t === 'CHANNEL_DELETE') { voiceChannels.delete(d.id); mapHook?.(); }
       if (t === 'GUILD_CREATE') for (const v of d.voice_states || []) trackVoice({ ...v, guild_id: d.id, member: d.members?.find((m) => m.user?.id === v.user_id) });
       if (t === 'VOICE_STATE_UPDATE') {
         const before = trackVoice(d);

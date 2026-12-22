@@ -24,13 +24,14 @@ import { initApps } from './tools/apps.js';
 import { initBrowserRoutines } from './tools/browser-routines.js';
 import { initPc, readings } from './tools/pc.js';
 import { initShipApps, shipApps, shipRunning, shipOpen } from './tools/ship-apps.js';
+import { shipJoin, shipLeave, shipFace } from './tools/ship-discord.js';
 import { startWallpaper } from './tools/wallpaper.js';
 import { startWakeWord } from './tools/wake.js';
 import { initRobot, robotThere } from './tools/robot.js';
 import { initMic, micState, setMic, pauseMic } from './tools/mic.js';
 import { initActions } from './actions.js';
 import { initMemory, warmUp } from './memory.js';
-import { initDiscord, discordEnabled, discordStatus, dmOwner, initGuests } from './discord.js';
+import { initDiscord, discordEnabled, discordStatus, dmOwner, initGuests, voiceMap, setVoiceMapHook, setSpeakingHook } from './discord.js';
 import { initDiscordVoice, voiceStatus } from './discordVoice.js';
 import { initMusic } from './music.js';
 import { fishOpusStream, progressClip, PROGRESS, initVoiceCache } from './voice.js';
@@ -282,6 +283,9 @@ if (WATCH_MIN > 0) {
   setTimeout(tick, 20000); setInterval(tick, WATCH_MIN * 60000);
 }
 
+const toShip = (obj) => { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const c of shipClients) c.write(line); };
+let mapSoon = null; setVoiceMapHook(() => { if (shipClients.size) mapSoon ||= setTimeout(() => { mapSoon = null; toShip({ type: 'discord' }); }, 250); });
+setSpeakingHook((user, on) => toShip({ type: 'discord-speaking', user, on }));
 onThought((t) => broadcast({ type: 'thought', ...t }));
 onLive((l) => broadcast({ type: 'live', ...l }));
 
@@ -542,6 +546,15 @@ async function route(req, res) {
     const { id } = await readBody(req);
     try { return sendJson(res, 200, await shipOpen(String(id || ''))); } catch (e) { return sendJson(res, 422, { error: e.message }); }
   }
+  // the ship's Discord room
+  if (method === 'GET' && pathname === '/api/ship/discord') return sendJson(res, 200, { ...voiceMap(), agent: (store.findAgent(process.env.DISCORD_AGENT || 'luna') || store.getAgent('main'))?.id });
+  if (method === 'POST' && (pathname === '/api/ship/discord/join' || pathname === '/api/ship/discord/leave')) {
+    if (!/^application\/json/i.test(req.headers['content-type'] || '')) return sendJson(res, 415, { error: 'JSON only' }); // as above
+    const { channel } = await readBody(req);
+    try { return sendJson(res, 200, await (pathname.endsWith('join') ? shipJoin(String(channel || '')) : shipLeave())); } catch (e) { return sendJson(res, 422, { error: e.message }); }
+  }
+  const face = method === 'GET' && /^\/api\/ship\/face\/(\d+)$/.exec(pathname);
+  if (face) { const p = await shipFace(face[1]).catch(() => null); if (!p) return sendJson(res, 404, { error: 'No picture' }); res.writeHead(200, { 'Content-Type': p.type, 'Cache-Control': 'private, max-age=600' }); return res.end(p.body); }
   // the ship's screen with the PC's readings
   if (method === 'GET' && pathname === '/api/ship') {
     const r = await readings('gpu,cpu,memory,disks').catch(() => ({})), g = r.gpu?.[0] || {};

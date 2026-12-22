@@ -273,6 +273,8 @@ export async function closeApp(win) {
 
 /** Brings a window to the front: 'in front', or 'behind' when Windows doesn't allow it. */
 export async function showWindow(win) { return (await call('show', { hwnd: win.hwnd })).how; }
+/** Opens a link that belongs to an app (such as discord://…) and doesn't wait for a window. */
+export async function startLink(url) { await call('open', { target: url }, 20_000); }
 /** Starts a file, link or place by its path, and brings the window it opens to the front (that part goes on by itself). */
 export async function launch(target, { link = false } = {}) {
   const before = new Map((await windows()).map((w) => [w.hwnd, w.title]));

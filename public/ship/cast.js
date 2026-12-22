@@ -12,7 +12,7 @@ const EXTRA = ['jarvis', 'patrick', 'luna', 'marcus'], CLOTHES = { jarvis: 'Ligh
 /** The look of an agent. One Chris made himself later gets a character of its own colour, always the same one. */
 export function lookOf(id) {
   if (LOOKS[id]) return LOOKS[id];
-  let h = 7; for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  let h = 7; for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0; h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0; h = (h ^ (h >>> 13)) >>> 0; // names that look alike still get different clothes
   const model = EXTRA[h % EXTRA.length], hue = (h >> 5) % 360, f = (n) => { const k = (n + hue / 30) % 12; return Math.round(255 * (0.42 - 0.26 * Math.max(-1, Math.min(k - 3, 9 - k, 1)))); };
   return { model, height: 1.74 + (h % 9) / 100, paint: { [CLOTHES[model]]: (f(0) << 16) | (f(8) << 8) | f(4) } };
 }

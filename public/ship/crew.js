@@ -166,6 +166,9 @@ export class Life {
       if (this.leaveAt != null && this.t > this.leaveAt) { if (this.waveBye) { this.waveBye = false; p.gesture('Wave'); this.leaveAt = this.t + 1.6; } else this.leave(); }
       return;
     }
+    // in a Discord call: at that call's table
+    if (this.post) { const seat = this.post; if (this.mode !== 'post' || this.postAt !== seat) { this.drop(); this.mode = 'post'; this.postAt = seat; p.lookAt = null; p.go(seat.out, true); } if (p.arrived && !p.seat && !seat.by) p.sitOn(seat); return; }
+    if (this.mode === 'post') { this.mode = 'idle'; this.until = 0; p.talk = 0; }
     // work that didn't come from Chris in here: at his own place
     if (this.live) {
       const seat = this.helm || (this.helm = { stand: true, x: 0.9 + (this.who.name.length % 3) * 0.5, z: -5.0, face: Math.PI - 0.3, out: { x: 0.9 + (this.who.name.length % 3) * 0.5, z: -5.0 } });

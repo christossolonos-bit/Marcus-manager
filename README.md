@@ -133,7 +133,7 @@ Press **Ship** on the desktop theme (or open http://localhost:8790/ship/) and yo
 - **Crew deck:** through the doorway in the left wall of the bridge are the table and kitchen, a bunk for each, a garden, a training corner, an open-mic stage and the news desk. What the crew does fits the hour on your PC: they work by day, eat at mealtimes, relax in the evening and mostly sleep at night, and each has favourites (Joker likes the stage). Their small talk is written in `public/ship/cast.js`; thoughts with a 💭 are ones they really had, and the news screen shows the latest.
 - **Everyone, come here** calls the whole crew to you.
 - An agent you make later comes aboard too, with a colour of its own (up to ten).
-- The Discord room comes later.
+- **Discord room:** through the door in the crew deck's far wall. Every voice channel in the servers your bot is in has a table (up to 12, the ones with people first), and whoever is in it sits there with their profile picture, live. Sit down (E) and you join that channel: the ship opens it in your own Discord app and presses its button, so keep Discord open and signed in. While you sit, E leaves the call and Space gets you up while staying in it. The ship's microphone turns off when you join, because Discord has yours. When the Discord agent is in a call, it sits at that table. People light up when they talk only while the bot is in the same call.
 
 The bridge is made in code (`public/ship/bridge.js`). The 3D engine is [Three.js](https://threejs.org) (MIT). The characters are by [Quaternius](https://quaternius.com) (CC0): Astronaut, Business Man, Punk, Casual Character and Adventurer, from poly.pizza.
 

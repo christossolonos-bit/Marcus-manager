@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 
 export const DECK = { x0: -21.4, x1: -9.75, z0: -6, z1: 10, h: 3.7, door: [2.3, 4.3] };
+export const LOUNGE_DOOR = [5.55, 7.25]; // in the far wall: the way to the Discord room
 export const STAGE = { x: -19.7, z: -4.1, r: 1.5, h: 0.16 };
 
 export function addQuarters({ M, box, round, tube, put, screen, base, chair, station, work, solid, seats, regions, places, spots, helm, S, group }) {
@@ -14,13 +15,15 @@ export function addQuarters({ M, box, round, tube, put, screen, base, chair, sta
   box(w + 0.6, 0.2, len, M.floor, xm, -0.1, zm); box(w + 0.4, 0.2, len, M.dark, xm, H, zm);
   for (let z = z0 + 1.6; z < z1; z += 2.8) box(w, 0.24, 0.3, M.trim, xm, H - 0.18, z);
   for (const x of [xm - 3, xm + 3]) for (let z = z0 + 3; z < z1 - 0.5; z += 2.8) box(0.18, 0.05, 1.7, M.warm, x, H - 0.13, z);
-  box(0.3, H, len, M.hull, x0 - 0.15, H / 2, zm); box(0.1, 0.9, len, M.dark, x0 + 0.03, 0.45, zm); box(0.05, 0.05, len - 0.2, M.warm, x0 + 0.05, 0.98, zm); solid.push({ x: x0 - 0.2, z: zm, hx: 0.25, hz: len / 2 });
+  const [e0, e1] = LOUNGE_DOOR, blue = glow(0x6a78ff);
+  for (const [a, b] of [[z0, e0], [e1, z1]]) { const m = (a + b) / 2; box(0.3, H, b - a, M.hull, x0 - 0.15, H / 2, m); box(0.1, 0.9, b - a, M.dark, x0 + 0.03, 0.45, m); box(0.05, 0.05, b - a - 0.1, M.warm, x0 + 0.05, 0.98, m); solid.push({ x: x0 - 0.35, z: m, hx: 0.38, hz: (b - a) / 2 }); }
+  box(0.3, H - 2.5, e1 - e0, M.hull, x0 - 0.15, 2.5 + (H - 2.5) / 2, (e0 + e1) / 2); box(0.95, 0.14, e1 - e0 + 0.3, M.trim, x0 - 0.33, 2.52, (e0 + e1) / 2); box(0.8, 0.2, e1 - e0 + 0.4, M.floor, x0 - 0.35, -0.1, (e0 + e1) / 2); for (const z of [e0, e1]) { box(0.95, 2.5, 0.14, M.trim, x0 - 0.33, 1.25, z); box(0.04, 2.3, 0.05, blue, x0 + 0.1, 1.25, z + (z === e0 ? 0.09 : -0.09)); }
   box(w + 0.3, H, 0.3, M.hull, xm, H / 2, z1 + 0.15); solid.push({ x: xm, z: z1 + 0.2, hx: w / 2 + 0.3, hz: 0.25 });
   for (const [a, b] of [[z0, d0], [d1, z1]]) { box(0.25, H, b - a, M.hull, x1 + 0.1, H / 2, (a + b) / 2); box(0.08, 0.9, b - a, M.dark, x1 - 0.05, 0.45, (a + b) / 2); box(0.05, 0.05, b - a - 0.1, M.warm, x1 - 0.06, 0.98, (a + b) / 2); solid.push({ x: x1 + 0.2, z: (a + b) / 2, hx: 0.3, hz: (b - a) / 2 }); }
   box(0.25, H - 2.5, d1 - d0, M.hull, x1 + 0.1, 2.5 + (H - 2.5) / 2, (d0 + d1) / 2); box(1.15, 0.14, d1 - d0 + 0.3, M.trim, x1 + 0.42, 2.52, (d0 + d1) / 2); for (const z of [d0, d1]) { box(1.15, 2.5, 0.14, M.trim, x1 + 0.42, 1.25, z); for (const x of [x1 - 0.18, x1 + 1.02]) box(0.04, 2.3, 0.05, M.warm, x, 1.25, z + (z === d0 ? 0.09 : -0.09)); }
   regions.push({ name: 'Crew deck', x0, x1, z0, z1, h: H }, { name: '', x0: x1 - 1.0, x1: x1 + 2.0, z0: d0, z1: d1, h: 2.5, gate: true });
   const plate = (title, sw, x, y, z, ry, color = '#ffb46b') => { const s = screen(sw, sw * 0.2, x, y, z, ry, 0, (g, c) => { g.fillStyle = '#04121de8'; g.fillRect(0, 0, c.width, c.height); g.strokeStyle = color; g.lineWidth = 8; g.strokeRect(5, 5, c.width - 10, c.height - 10); g.fillStyle = '#eefaff'; g.font = '600 120px Bahnschrift, Segoe UI'; g.textAlign = 'center'; g.fillText(title, c.width / 2, c.height * 0.7); }, 1e6); return s; };
-  plate('CREW DECK', 1.6, -8.62, 2.82, (d0 + d1) / 2, Math.PI / 2); plate('BRIDGE', 1.2, x1 - 0.06, 2.85, (d0 + d1) / 2, -Math.PI / 2);
+  plate('DISCORD', 1.2, x0 + 0.06, 2.85, (e0 + e1) / 2, Math.PI / 2, '#8b97ff'); plate('CREW DECK', 1.6, -8.62, 2.82, (d0 + d1) / 2, Math.PI / 2); plate('BRIDGE', 1.2, x1 - 0.06, 2.85, (d0 + d1) / 2, -Math.PI / 2);
 
   // ---------- the garden window ----------
   box(w, 0.6, 0.4, M.dark, xm, 0.3, z0); box(w, 0.6, 0.4, M.mid, xm, H - 0.3, z0); solid.push({ x: xm, z: z0 - 0.05, hx: w / 2 + 0.3, hz: 0.3 }); for (let i = 0; i <= 4; i++) box(0.16, H, 0.26, M.trim, x0 + i * w / 4, H / 2, z0);

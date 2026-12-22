@@ -147,7 +147,9 @@ class Session {
     this.musicPlayer = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
     this.musicPlayer.on('error', (e) => console.warn('[music] playback:', e.message));
     this.musicPlayer.on(AudioPlayerStatus.Idle, () => { if (this.music.current && !this.music.switching) this.nextTrack().catch((e) => console.warn('[music]', e.message)); });
-    connection.receiver.speaking.on('start', (userId) => this.listen(userId));
+    connection.receiver.speaking.on('start', (userId) => { dc.speakingNow(userId, true); this.listen(userId); });
+    connection.receiver.speaking.on('end', (userId) => dc.speakingNow(userId, false));
+    this.player.on('stateChange', (a, b) => { const on = b.status === AudioPlayerStatus.Playing; if (on !== (a.status === AudioPlayerStatus.Playing)) dc.speakingNow(dc.botId(), on); });
     connection.on(VoiceConnectionStatus.Disconnected, async () => {
       try {
         await Promise.race([entersState(connection, VoiceConnectionStatus.Signalling, 5000), entersState(connection, VoiceConnectionStatus.Connecting, 5000)]);
