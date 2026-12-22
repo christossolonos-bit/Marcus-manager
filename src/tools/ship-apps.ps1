@@ -30,6 +30,7 @@ function Get-Png($item) {
 }
 $out = foreach ($it in Get-Items) {
   $png = ''; try { $png = Get-Png $it } catch { }
-  [pscustomobject]@{ name = $it.Name; path = $it.Path; target = [string]$it.Target; group = $it.Group; dir = [bool]$it.IsDir; kind = $it.Kind; png = $png }
+  $words = ''; if ($it.Path -like '*.lnk') { try { $words = [string]$sh.CreateShortcut($it.Path).Arguments } catch { } }
+  [pscustomobject]@{ args = $words; name = $it.Name; path = $it.Path; target = [string]$it.Target; group = $it.Group; dir = [bool]$it.IsDir; kind = $it.Kind; png = $png }
 }
 [Console]::Out.WriteLine((ConvertTo-Json -Compress -InputObject @($out)))

@@ -860,6 +860,30 @@ async function openDetails() {
 }
 $('detailsBtn').onclick = openDetails;
 
+// ---------------- saved sign-ins ----------------
+{
+  const box = $('signins'), form = $('sForm'), send = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || 'It could not be saved'); return d; });
+  let editing = null;
+  const clear = () => { editing = null; form.reset(); $('sPass').value = ''; $('sMsg').textContent = ''; $('sTitle').textContent = 'Add a sign-in'; $('sPass').placeholder = ''; $('sCancel').hidden = true; };
+  const close = () => { clear(); box.hidden = true; };
+  async function draw() {
+    const ul = $('sList'); let list; try { const r = await fetch('/api/signins'), d = await r.json(); if (!r.ok) throw new Error(d.error); list = d.signins; } catch (e) { $('sMsg').textContent = e.message; return; }
+    ul.replaceChildren(...list.map((s) => {
+      const li = document.createElement('li'), t = document.createElement('div'), n = document.createElement('b'), u = document.createElement('span'); t.className = 'grow'; n.textContent = s.name; u.className = 'dim small'; u.textContent = `${s.name === s.site ? '' : `${s.site} · `}${s.user}${s.used ? ` · last used ${new Date(s.used).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}` : ''}`; t.append(n, u); if (!s.on) li.classList.add('off');
+      const btn = (text, title, fn, cls = 'ghost') => { const b = document.createElement('button'); b.type = 'button'; b.className = cls; b.textContent = text; b.title = title; b.onclick = fn; return b; };
+      li.append(t, btn(s.on ? 'On' : 'Off', s.on ? 'The agents may use this. Click to switch it off.' : 'The agents may not use this. Click to switch it on.', () => send('/api/signins', { id: s.id, on: !s.on }).then(draw, (e) => { $('sMsg').textContent = e.message; })),
+        btn('Edit', 'Change it', () => { clear(); editing = s.id; $('sTitle').textContent = `Change ${s.name}`; $('sSite').value = s.site; $('sName').value = s.name; $('sUser').value = s.user; $('sPass').placeholder = 'Leave empty to keep the saved one'; $('sCancel').hidden = false; $('sUser').focus(); }),
+        btn('✕', 'Delete this sign-in', () => { if (confirm(`Delete the saved sign-in "${s.name}"? This can't be undone.`)) send(`/api/signins/${s.id}/delete`).then(() => { if (editing === s.id) clear(); draw(); }); }, 'danger')); return li;
+    }));
+    if (!list.length) { const li = document.createElement('li'); li.className = 'dim'; li.textContent = 'Nothing saved yet.'; ul.append(li); }
+  }
+  $('signinsBtn').onclick = () => { clear(); box.hidden = false; draw(); }; $('sClose').onclick = close; box.onclick = (e) => { if (e.target === box) close(); }; $('sCancel').onclick = clear;
+  form.onsubmit = async (e) => {
+    e.preventDefault(); const b = form.querySelector('[type=submit]'); b.disabled = true; $('sMsg').textContent = '';
+    try { await send('/api/signins', { ...(editing ? { id: editing } : {}), site: $('sSite').value, name: $('sName').value, user: $('sUser').value, password: $('sPass').value }); clear(); await draw(); } catch (err) { $('sMsg').textContent = `${err.message}.`; } b.disabled = false;
+  };
+}
+
 // ---------------- usage panel ----------------
 const usageEl = $('usage');
 $('usageClose').onclick = () => { usageEl.hidden = true; };

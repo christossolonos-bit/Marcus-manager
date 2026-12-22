@@ -344,6 +344,7 @@ const LOOK = (max) => {
     let extra = '';
     if (tag === 'input' && ['checkbox', 'radio'].includes(type)) extra = e.checked ? ' [ticked]' : ' [not ticked]';
     else if (tag === 'select') extra = ` [chosen: ${clean(e.options[e.selectedIndex]?.text)}; options: ${[...e.options].slice(0, 12).map((o) => clean(o.text)).join(' | ')}]`;
+    else if (e.hasAttribute('data-ai-secret')) extra = ''; // a password box the page has turned into plain text
     else if ((tag === 'input' || tag === 'textarea') && type !== 'password' && e.value && !['submit', 'button'].includes(type)) extra = ` [contains: "${clean(e.value).slice(0, 60)}"]`;
     // what is in a text box right now, so a posted comment isn't mistaken for one still waiting in the box
     else if (kind === 'text box' && tag !== 'input' && tag !== 'textarea') {
@@ -669,6 +670,58 @@ export async function remote(action, { x, y, text, key, direction } = {}) {
     await evaluate(() => history.back());
   } else throw new Error('Unknown action');
   return { ok: true };
+}
+
+// ---------- signing in with a saved sign-in ----------
+// What a sign-in page shows now. Only what can be seen on the page itself counts (no frames from other sites).
+const SIGNIN_LOOK = () => {
+  const seen = (e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 20 && r.height > 8 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05 && !e.disabled && !e.readOnly; };
+  const attrs = (e) => [e.name, e.id, e.autocomplete, e.placeholder, e.getAttribute('aria-label'), e.labels?.[0]?.innerText].join(' ').toLowerCase();
+  const mark = (e, as) => { document.querySelectorAll(`[data-ai-sign="${as}"]`).forEach((x) => x.removeAttribute('data-ai-sign')); e?.setAttribute('data-ai-sign', as); };
+  const boxes = [...document.querySelectorAll('input')].filter(seen), pass = boxes.filter((e) => e.type === 'password' && !/one-time|otp|new-password/.test(attrs(e)));
+  const code = boxes.find((e) => /one-time-code|\botp\b|verification|security code|2fa|two.?factor|authenticat/.test(attrs(e)));
+  const text = boxes.filter((e) => ['text', 'email', 'tel', ''].includes(e.getAttribute('type') || '') && e !== code && !/search|\bq\b|captcha/.test(attrs(e)));
+  const user = text.find((e) => /\busername\b|\bemail\b/.test(e.autocomplete || '')) || text.find((e) => /user|e-?mail|login|identifier|phone|account/.test(attrs(e))) || (pass[0]?.form && text.find((e) => e.form === pass[0].form)) || null;
+  mark(pass[0], 'pass'); mark(user, 'user');
+  const captcha = [...document.querySelectorAll('iframe')].some((f) => /captcha|challenges\.cloudflare|arkoselabs/i.test(f.src) && seen(f) && f.getBoundingClientRect().height > 60);
+  const link = pass.length || user ? null : [...document.querySelectorAll('a[href],button,[role=button]')].find((e) => /^(log ?in|sign ?in|σύνδεση|είσοδος)$/i.test((e.innerText || e.getAttribute('aria-label') || '').trim()) && e.getBoundingClientRect().width > 5);
+  mark(link, 'link');
+  return { url: location.href, pass: pass.length, newPass: boxes.filter((e) => e.type === 'password').length > 1, user: !!user, code: !!code, captcha, link: !!link };
+};
+// Puts a value in a marked box, checking in the very same moment that the page and the box are still the right ones.
+const SIGNIN_FILL = (as, value, site) => {
+  const h = location.hostname.toLowerCase(), e = document.querySelector(`[data-ai-sign="${as}"]`);
+  if (location.protocol !== 'https:' || !(h === site || h.endsWith(`.${site}`))) return 'moved';
+  if (!e || (as === 'pass' && e.type !== 'password')) return 'nobox';
+  const to = e.form?.getAttribute('action') && new URL(e.form.getAttribute('action'), location.href); if (to && to.protocol === 'http:') return 'unsafe';
+  if (as === 'pass') e.setAttribute('data-ai-secret', '1');
+  e.focus(); e.select(); if (!document.execCommand('insertText', false, value) || e.value !== value) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, value); e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }
+  return e.value === value ? 'ok' : 'nobox';
+};
+/**
+ * Signs in on the site the sign-in was saved for. secret(url) gives the password; it goes straight into the page and is
+ * in no result, error or log. Returns { state: 'in' | 'code' | 'captcha' | 'wrong' | 'nobox' | 'moved' | 'unsafe', page }.
+ */
+export async function signIn({ site, user, start, fits, secret }) {
+  await ensure();
+  const press = async () => { const before = new Set((await pages()).map((t) => t.id)); await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' }); await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }); await followNewTab(before); await settle(10000); };
+  const see = async (want, ms = 6000) => { const end = Date.now() + ms; let s; do { s = await evaluate(SIGNIN_LOOK.toString()).catch(() => null); if (s && want(s)) return s; await sleep(300); } while (Date.now() < end); return s || { url: '' }; };
+  const done = async (state) => { await evaluate(() => { for (const e of document.querySelectorAll('[data-ai-secret]')) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, ''); e.dispatchEvent(new Event('input', { bubbles: true })); } }).catch(() => {}); return { state, page: await look() }; }; // nothing is left behind in the box
+  const any = (s) => s.pass || s.user || s.code || s.captcha;
+  const follow = async () => { await evaluate(() => document.querySelector('[data-ai-sign="link"]')?.click()); await settle(8000); s = await see(any); };
+  let s = await see(() => true, 0);
+  if (fits(s.url) && !any(s) && s.link) await follow(); // the page he is on has its own "Log in"
+  if (!fits(s.url) || !any(s)) { await open(start); s = await see((x) => any(x) || x.link); if (fits(s.url) && !any(s) && s.link) await follow(); }
+  let userDone = false;
+  for (let round = 0; round < 4; round++) {
+    if (!fits(s.url)) return done('moved'); if (s.captcha && !s.pass) return done('captcha'); if (s.code && !s.pass) return done('code'); if (s.pass && s.newPass) return done('nobox'); // making or changing a password, not signing in
+    if (s.user && !userDone) { const r = await evaluate(SIGNIN_FILL.toString(), 'user', user, site); if (r !== 'ok') return done(r); userDone = true; if (!s.pass) { await press(); s = await see((x) => x.pass || x.code || x.captcha, 8000); continue; } }
+    if (!s.pass) return done(userDone ? 'wrong' : 'nobox');
+    const r = await evaluate(SIGNIN_FILL.toString(), 'pass', await secret(s.url), site).catch(() => 'nobox'); if (r !== 'ok') return done(r);
+    await sleep(250); await press(); s = await see((x) => !x.pass || x.code || x.captcha, 7000);
+    if (s.code) return done('code'); if (s.captcha) return done('captcha'); return done(s.pass ? 'wrong' : 'in');
+  }
+  return done('nobox');
 }
 
 // ---------- watching a page ----------

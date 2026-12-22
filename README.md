@@ -120,6 +120,15 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - **Everything comes back** when Marcus stops, however he stops. A small watcher waits for the server to end, even when it's closed by force, then shows your icons again and puts your own wallpaper back. A copy of your wallpaper is kept in `data/wallpaper/` until then. If the PC was switched off while the theme was up, your saved copy is kept and used next time.
 - **Antivirus:** the Windows parts are built once into `data/native/` and loaded from there, instead of new files in the temp folder each time, which Bitdefender blocks. If your antivirus still stops it, allow only the `D:\AI CHRIS 2026` folder.
 
+## Saved sign-ins
+
+Press **🔑 Sign-ins** at the top of the chat page to save the user name and password of a site, for example Instagram. When you ask an agent for something that needs that account, it signs in there in its own browser (`browser_sign_in`). It asks you first, on a card; "Always allow" stops it asking for that site.
+
+- The passwords are in `data/signins.json`, encrypted by Windows for your own user account, so the file is useless on another PC or to another user. A program running as you could still open them, as with a browser's own saved passwords.
+- A password goes only into the sign-in page of the site it was saved for, over https. It is never sent to an AI model and is never in the chat, the logs or the memory.
+- The agents know only the names of the saved sites. People on Discord can't use them.
+- Codes and captchas stay yours: the agent hands you the browser. Some sites (Google often) may refuse a sign-in by a helper; then sign in once yourself with 🌐 Browser, and it is remembered.
+
 ## The ship
 
 Press **Ship** on the desktop theme (or open http://localhost:8790/ship/) and you're standing on the bridge of your own spaceship, as your own avatar. Your agents live there, each with their own look, and pass the time in their own way. When one of them is really working on something, they go to their station and the screens show what they're doing.
@@ -130,6 +139,7 @@ Press **Ship** on the desktop theme (or open http://localhost:8790/ship/) and yo
 - **Sit:** walk to a chair or the sofa and press E.
 - **Load:** about 13% more on an RTX 3060 Ti at 1920×1200 and 60 frames a second. Behind another window it slows down, and after a minute there it pauses until you come back.
 - **App deck:** through the door at the back of the bridge is a corridor with a room for each group on your desktop (Games, Create, Files and so on), and a place in it for every shortcut. Walk up to one and press E: the real app opens in front of the ship, and when you close it you're back on board. A green light means its window is open, and E then brings that window to the front. The rooms come from your desktop, so a new shortcut gets a place the next time you board (or the time after). Opening a game pauses the ship after a few seconds.
+- **Floating windows:** folders, files and websites also open inside the ship, in windows you can move, resize and have several of. At such a place, E opens it here and R opens it in its own window. Folders and files can only be looked at (pictures, video, sound, PDF and text show in place; ⧉ opens a file in its own app, and programs are never started from there). Websites run in a hidden Edge with its own profile (`data/ship-browser`), so it has its own sign-ins, separate from your everyday browser and the agents' browser. Downloads are off in it, at most three web windows are open at once, and it closes with the ship.
 - **Crew deck:** through the doorway in the left wall of the bridge are the table and kitchen, a bunk for each, a garden, a training corner, an open-mic stage and the news desk. What the crew does fits the hour on your PC: they work by day, eat at mealtimes, relax in the evening and mostly sleep at night, and each has favourites (Joker likes the stage). Their small talk is written in `public/ship/cast.js`; thoughts with a 💭 are ones they really had, and the news screen shows the latest.
 - **Everyone, come here** calls the whole crew to you.
 - An agent you make later comes aboard too, with a colour of its own (up to ten).

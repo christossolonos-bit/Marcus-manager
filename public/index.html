@@ -31,6 +31,7 @@
       <select id="speedPick" title="How the agents work in the browser"><option value="fast">⚡ Browser: fast</option><option value="careful">🐢 Browser: careful</option></select>
       <button id="watchBtn" class="ghost" title="Watch the agents' browser live in this page">📺 Watch</button>
       <button id="browserBtn" class="ghost" title="Open the agents' own browser window, e.g. to sign in to a site for them">🌐 Browser</button>
+      <button id="signinsBtn" class="ghost" title="User names and passwords for your sites, so the agents can sign in for you">🔑 Sign-ins</button>
       <button id="usageBtn" class="ghost" title="Requests and tokens used today and this month">📊 Usage</button>
       <button id="detailsBtn" class="ghost" title="Job, rules, memory and voice of this agent">ⓘ Details</button>
       <button id="clearBtn" class="ghost" title="Start a new conversation with this agent (the old one is archived; memory stays)">New chat</button>
@@ -107,6 +108,24 @@
     <div class="drawer-panel">
       <div class="drawer-head"><h2>📊 Usage</h2><button id="usageClose" class="ghost" title="Close">✕</button></div>
       <div id="usageBody" class="usage"></div>
+    </div>
+  </div>
+  <div id="signins" class="drawer" hidden>
+    <div class="drawer-panel">
+      <div class="drawer-head"><h2>🔑 Sign-ins</h2><button id="sClose" type="button" class="ghost" title="Close">✕</button></div>
+      <div class="dim small">Save the accounts the agents may use. When you ask for something on that site, they sign in there for you. Windows encrypts each password for your own user account. It goes only into the page of its own site, and no agent ever sees it.</div>
+      <ul id="sList" class="signins"></ul>
+      <form id="sForm" autocomplete="off">
+        <h3 id="sTitle">Add a sign-in</h3>
+        <label>Site <input id="sSite" list="sSites" placeholder="instagram.com" required spellcheck="false" autocomplete="off"></label>
+        <datalist id="sSites"><option value="instagram.com"><option value="facebook.com"><option value="x.com"><option value="tiktok.com"><option value="youtube.com"><option value="reddit.com"><option value="twitch.tv"><option value="linkedin.com"><option value="discord.com"><option value="pinterest.com"></datalist>
+        <label>Name <input id="sName" maxlength="60" placeholder="What you call it, for example Instagram (optional)" autocomplete="off"></label>
+        <label>User name or e-mail <input id="sUser" required spellcheck="false" autocomplete="off"></label>
+        <label>Password <input id="sPass" type="password" autocomplete="new-password"></label>
+        <div id="sMsg" class="small bad" role="alert"></div>
+        <div class="row end"><button type="button" id="sCancel" class="ghost" hidden>Cancel</button><button type="submit" class="send">Save</button></div>
+      </form>
+      <div class="dim small">An agent asks you before it signs in to a site; choose “Always allow” if it needn’t ask again. Codes and captchas stay yours: the agent hands you the browser for those. Don't save bank accounts here.</div>
     </div>
   </div>
   <div id="drawer" class="drawer" hidden>

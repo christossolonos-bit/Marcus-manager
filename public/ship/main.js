@@ -11,6 +11,7 @@ import { makeLounge } from './lounge.js';
 import { Person, Life, Floor, turnTo } from './crew.js';
 import { makeTalk } from './talk.js';
 import { lookOf } from './cast.js';
+import { makeWindows } from './windows.js';
 
 const $ = (id) => document.getElementById(id), canvas = $('view');
 
@@ -47,12 +48,22 @@ const talk = makeTalk({
   bye(id) { lives[id]?.dismiss(0.3, true); },
   speaking(id, v) { for (const l of crew) if (l.mode === 'with') l.person.talk = v && l.who.id === id ? 1 : 0; if (!v) lives[id]?.dismiss(45); else if (lives[id]) lives[id].leaveAt = null; },
   thought(t) { lives[t.agentId]?.think(t.text); recall(); },
+  web(s) { wins.news(s); },
   discord() { discordNow(); },
   discordSpeaking(user, on) { if (lounge?.speaking(user, on)) { const l = lives[lounge.map.agent]; if (l?.mode === 'post') l.person.talk = on ? 0.8 : 0; } },
   gather() { for (const l of crew) { l.call(); l.dismiss(60); } wake(); },
   live(id, st) { if (st) bridge.state.live[id] = st; else delete bridge.state.live[id]; if (lives[id]) lives[id].live = st; bridge.refresh(); wake(); },
 });
 let lastMic = null;
+
+// ---------- floating windows ----------
+let inWindow = false;
+const wins = makeWindows($('wins'), { note: (t) => say('', t), focus(v) { if (v !== inWindow) { inWindow = v; keys.clear(); drag = false; if (v) document.exitPointerLock?.(); } }, changed() { if (!wins.open) canvas.focus(); } });
+async function openHere(s) { // in the ship itself
+  if (performance.now() - opening < 700) return; opening = performance.now(); hero.face = s.face; hero.gesture('Interact');
+  const r = await fetch(`/api/ship/view?id=${s.app.id}`).then((x) => x.json()).catch((e) => ({ error: e.message })); if (r.error) return say('', `${s.app.name} did not open: ${r.error}`);
+  document.exitPointerLock?.(); if (r.kind === 'folder') wins.folder(r.path, r.name); else if (r.kind === 'web') wins.web(r.url, r.name); else wins.file(r.path, r.path.split('\\').pop());
+}
 
 // ---------- walking and looking ----------
 const keys = new Set(); let yaw = 0, pitch = -0.12, first = false, dist = 3.1, locked = false, drag = false, sitting = null, spot = null, swing = null, backing = false, moused = 0;
@@ -61,12 +72,12 @@ function openType() { if (!boarded) return; const l = nearest(3); if (l && l.who
 function closeType() { $('type').hidden = true; canvas.focus(); }
 $('type').onsubmit = (e) => { e.preventDefault(); const t = $('line').value.trim(); closeType(); if (t) talk.typed(t); };
 addEventListener('keydown', (e) => {
-  if (!boarded) return; if (typing()) { if (e.key === 'Escape') closeType(); return; } if (e.ctrlKey || e.altKey || e.metaKey) return;
+  if (!boarded || inWindow) return; if (typing()) { if (e.key === 'Escape') closeType(); return; } if (e.ctrlKey || e.altKey || e.metaKey) return;
   const k = e.code; if (/^(Key[WASD]|Arrow|Shift|Space)/.test(k)) { keys.add(k); e.preventDefault(); wake(); if (k === 'Space' && !e.repeat && inCall()) getUp(); $('help').classList.add('gone'); return; } if (e.repeat) return;
-  if (k === 'KeyT' || k === 'Enter') { e.preventDefault(); openType(); } else if (k === 'KeyE') use(); else if (k === 'KeyM') talk.toggleMic(); else if (k === 'KeyV') { first = !first; } else if (k === 'KeyF') full(); else if (k === 'KeyY' && talk.asking) talk.answer('once'); else if (k === 'KeyN' && talk.asking) talk.answer('deny'); else if (k === 'KeyH') $('help').classList.toggle('gone');
+  if (k === 'KeyT' || k === 'Enter') { e.preventDefault(); openType(); } else if (k === 'KeyE') use(); else if (k === 'KeyR') around()?.other?.(); else if (k === 'KeyM') talk.toggleMic(); else if (k === 'KeyV') { first = !first; } else if (k === 'KeyF') full(); else if (k === 'KeyY' && talk.asking) talk.answer('once'); else if (k === 'KeyN' && talk.asking) talk.answer('deny'); else if (k === 'KeyH') $('help').classList.toggle('gone');
 });
 addEventListener('keyup', (e) => keys.delete(e.code)); addEventListener('blur', () => keys.clear());
-canvas.addEventListener('mousedown', () => { if (!boarded) return; drag = true; if (!locked) lock(); }); addEventListener('mouseup', () => { drag = false; });
+canvas.addEventListener('mousedown', () => { if (!boarded) return; drag = true; if (!locked && !wins.open) lock(); }); // with a window open the pointer stays free; dragging still looks around addEventListener('mouseup', () => { drag = false; });
 document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas; });
 addEventListener('mousemove', (e) => { if (!boarded || typing() || !(locked || drag)) return; const mx = Math.max(-120, Math.min(120, e.movementX)), my = Math.max(-120, Math.min(120, e.movementY)); moused = performance.now(); if (mx && swing != null) { if (backing) swing -= mx * 0.0024; else swing = null; } yaw -= mx * 0.0024; pitch = Math.max(-1.1, Math.min(0.85, pitch - my * 0.0021)); });
 addEventListener('wheel', (e) => { if (boarded && !typing()) { dist = Math.max(1.4, Math.min(5.5, dist + Math.sign(e.deltaY) * 0.3)); } }, { passive: true });
@@ -85,6 +96,7 @@ function around() { // what E would do here
   if (s && s[0] < 1.15 && s[1].slot?.channel) { const c = s[1].slot.channel; return { text: c.id === lounge.mine ? 'E  Sit down (you are in this call)' : `E  Sit down and join ${c.name}`, do() { joinCall(s[1], c); } }; }
   if (s && s[0] < 1.15) return { text: s[1] === bridge.captain ? 'E  Take the captain\'s chair' : 'E  Sit down', do() { sitting = s[1]; hero.move = null; hero.sitOn(s[1]); } };
   const a = deck.stands.map((x) => [Math.hypot(x.px - hero.pos.x, x.pz - hero.pos.z), x]).sort((p, q) => p[0] - q[0])[0];
+  if (a && a[0] < 1.05 && a[1].app.view) return { text: `E  Open ${a[1].app.name} here · R  ${a[1].open ? 'Go to its own window' : 'In its own window'}`, do() { openHere(a[1]); }, other() { openApp(a[1]); } };
   if (a && a[0] < 1.05) return { text: `E  ${a[1].open ? 'Go to' : 'Open'} ${a[1].app.name}`, do() { openApp(a[1]); } };
   return null;
 }
@@ -172,8 +184,8 @@ const PAUSE = (Number(new URLSearchParams(location.search).get('pause')) || 60) 
 function frame(now) {
   if (paused) return; const here = always || document.hasFocus(); if (here) { awayAt = now; if (now - opening > 9000) restSoon = false; } const away = now - awayAt;
   if (!here && away > (restSoon ? Math.min(PAUSE, 6000) : PAUSE) && !talk.busy) { paused = true; $('place').textContent = 'Paused. Click to go on.'; return; }
-  requestAnimationFrame(frame); const gap = here ? 1000 / 61 - 3 : 1000 / 12; if (now - last < gap) return;
-  const real = last ? now - last : 16; last = now; step(Math.min(0.06, real / 1000)); composer.render(); if (here && boarded) judge(real);
+  requestAnimationFrame(frame); const gap = here ? (inWindow ? 1000 / 31 : 1000 / 61) - 3 : 1000 / 12; if (now - last < gap) return;
+  const real = last ? now - last : 16; last = now; step(Math.min(0.06, real / 1000)); composer.render(); if (here && boarded && !inWindow) judge(real);
 }
 function judge(ms) { // a slower graphics card gets a slightly smaller picture instead of a jerky one
   frames++; spent += Math.min(ms, 200); if (frames < 90) return; const avg = spent / frames; frames = spent = 0; if (avg > 23 && quality > 0.55) { if (++slow > 1) { quality -= 0.12; slow = 0; size(); } } else slow = 0;
@@ -218,4 +230,4 @@ async function begin() {
 function board(mic) { boarded = true; yaw = 0; $('start').hidden = true; $('hud').hidden = false; canvas.tabIndex = 0; canvas.focus(); talk.sound(); if (!always) { full(); lock(); } if (mic) talk.setMic(true); setTimeout(() => $('help').classList.add('gone'), 25000); }
 $('goMic').onclick = () => board(true); $('goQuiet').onclick = () => board(false);
 begin().then(() => window.shipReady?.()).catch((e) => { console.error(e); $('load').textContent = `The ship could not start: ${e.message}`; });
-if (always) window.shipReady = () => Object.assign(window, { ship: { talk, camera, crew, lives, bridge, renderer, deck, lounge, discordNow, floor, running, say, roomFor, get prompt() { return $('prompt').hidden ? '' : $('prompt').textContent; }, use, get hero() { return hero; }, set yaw(v) { yaw = v; }, get yaw() { return yaw; }, set pitch(v) { pitch = v; }, set fixed(v) { fixed = v; }, get quality() { return quality; }, step, render: () => composer.render(), keys } });
+if (always) window.shipReady = () => Object.assign(window, { ship: { talk, camera, crew, lives, bridge, renderer, wins, deck, lounge, discordNow, floor, running, say, roomFor, get prompt() { return $('prompt').hidden ? '' : $('prompt').textContent; }, use, get hero() { return hero; }, set yaw(v) { yaw = v; }, get yaw() { return yaw; }, set pitch(v) { pitch = v; }, set fixed(v) { fixed = v; }, get quality() { return quality; }, step, render: () => composer.render(), keys } });

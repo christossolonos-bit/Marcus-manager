@@ -14,6 +14,7 @@ import { listRoutines, deleteRoutine, scheduleLabel } from './routines.js';
 import { robot } from './tools/robot.js';
 import { appToDo } from './tools/apps.js';
 import { getSpeed, youtubeState, youtubeKnown, tabs as browserTabs, look as browserLook, withBrowser, showWindow } from './tools/browser.js';
+import { findSignins } from './tools/signins.js';
 import { pickItem } from './tools/pick.js';
 import { shareAsked } from './tools/discord-share.js';
 import { findAppRoutine } from './tools/apps.js';
@@ -93,12 +94,12 @@ function systemPrompt(a, pub, pick) {
     const rts = listRoutines();
     const routinesNow = `Routines set up right now (the truth: anything not listed here does NOT happen on its own, whatever an agent's job text says):\n${rts.length ? rts.map((r) => `- "${r.title}" by ${store.getAgent(r.agentId)?.name || r.agentId}, ${scheduleLabel(r.schedule)}${r.paused ? ' [paused]' : ''}${r.discord ? ', sent as a Discord DM' : ''}`).join('\n') : '(none)'}`;
     return [read('persona.md').replaceAll('{{NAME}}', promptName(a)), SAME_NAME(a), read('main-agents.md').replaceAll('{{VOICES}}', voices),
-      `Chris's helper agents right now:\n${list}`, routinesNow, read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:'), pub.place) : memoryBlock(a, pick), pub ? '' : teamNews(a), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
+      `Chris's helper agents right now:\n${list}`, routinesNow, read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : signinLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:'), pub.place) : memoryBlock(a, pick), pub ? '' : teamNews(a), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
   }
   return [read('agent.md').replaceAll('{{NAME}}', a.name).replaceAll('{{ICON}}', a.icon).replaceAll('{{MAIN}}', promptName(store.getAgent('main'))),
     `Your job:\n${a.job}`, a.sources ? `Your sources / what you work from:\n${a.sources}` : '',
     teammates(a),
-    read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:'), pub.place) : memoryBlock(a, pick), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
+    read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : signinLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:'), pub.place) : memoryBlock(a, pick), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
 }
 
 // The browser speed Chris chose (this overrides anything said about speed earlier in the chat).
@@ -114,6 +115,12 @@ function youtubeLine() {
   return y.signedIn
     ? `YouTube in your browser: signed in${y.name || y.handle ? ` as ${[y.name, y.handle].filter(Boolean).join(', ')}` : ''} (checked ${when}). Comments and likes there are posted as this account.${handle ? mine(handle) : ' To find his channel, use youtube_account first (it reads the @handle); never guess it.'}`
     : `YouTube in your browser: not signed in (checked ${when}). For anything that needs an account, Chris signs in himself with the 🌐 Browser button.${k?.handle ? mine(k.handle) : ''}`;
+}
+
+/** Which sites Chris has saved a sign-in for: names only, never a user name or password. */
+function signinLine() {
+  let l = []; try { l = findSignins(''); } catch { /* the file can't be read; the page says so */ }
+  return l.length ? `Saved sign-ins you can use with browser_sign_in: ${l.map((s) => s.name.toLowerCase() === s.site ? s.site : `${s.name} (${s.site})`).join(', ')}.` : 'Chris has no saved sign-ins yet (he adds them with the 🔑 Sign-ins button, never in the chat).';
 }
 
 const speedLine = () => getSpeed() === 'careful'
@@ -211,7 +218,7 @@ function parseArgs(call) {
 // their own exact words (pressing a named button, opening a page, writing a file) ask there; everything else is
 // asked here, with what it is about to do.
 const LOOK_ONLY = new Set(['end_voice_chat', 'hand_over_voice', 'recall', 'action_log', 'list_files', 'list_reminders', 'list_routines', 'pc_status', 'browser_look', 'browser_tabs', 'browser_show', 'find_radio_stations']);
-const ASKS_ITSELF = new Set(['web_routine', 'web_search', 'read_webpage', 'read_file', 'write_file', 'delete_file', 'set_reminder', 'look_at_screen', 'browser_open', 'browser_click', 'browser_type', 'browser_do']);
+const ASKS_ITSELF = new Set(['web_routine', 'web_search', 'read_webpage', 'read_file', 'write_file', 'delete_file', 'set_reminder', 'look_at_screen', 'browser_open', 'browser_sign_in', 'browser_click', 'browser_type', 'browser_do']);
 function lookOnlyOrAsksItself(name, args) {
   if (LOOK_ONLY.has(name) || ASKS_ITSELF.has(name)) return true;
   if (name === 'app') return ['windows', 'read', 'buttons', 'routines', 'open', 'close', 'press', 'fill', 'run'].includes(String(args.action || ''));
@@ -404,7 +411,7 @@ async function runToolInner(agent, call, ctx) {
 }
 
 // Words that mean Chris wants the browser used: "research…", "look it up", "go on their website", a web address.
-const BROWSE_WORDS = /\b(research\w*|brows(e|er|ing)|tabs?|youtube|look (it |this |that |them |him |her )?up|look into|visit|go (on|to|onto) (the |their |his |her |my )?(site|website|page)|web ?site|online|google|sign (me )?in|log (me )?in)\b|\b(https?:\/\/|www\.)|\b[a-z0-9-]+\.(com|co\.uk|org|net|io|gov|eu|cy|gr|info|app)\b/i;
+const BROWSE_WORDS = /\b(instagram|facebook|tiktok|twitter|reddit|linkedin|twitch|pinterest|research\w*|brows(e|er|ing)|tabs?|youtube|look (it |this |that |them |him |her )?up|look into|visit|go (on|to|onto) (the |their |his |her |my )?(site|website|page)|web ?site|online|google|sign (me )?in|log (me )?in)\b|\b(https?:\/\/|www\.)|\b[a-z0-9-]+\.(com|co\.uk|org|net|io|gov|eu|cy|gr|info|app)\b/i;
 export const wantsBrowser = (text) => BROWSE_WORDS.test(text || '');
 
 /** True when the agent's last turn was browsing, so "done" or "carry on" can continue it. */
@@ -562,7 +569,7 @@ function live(agentId, state, text = '', from = '') {
   for (const fn of liveListeners) { try { fn({ agentId, ...v }); } catch { /* a listener's own problem */ } }
 }
 const LIVE_WORDS = [
-  [/^browser_open$/, 'Opening a web page'], [/^browser_(click|do)$/, 'Working in the browser'], [/^browser_type$/, 'Typing in the browser'],
+  [/^browser_open$/, 'Opening a web page'], [/^browser_sign_in$/, 'Signing in'], [/^browser_(click|do)$/, 'Working in the browser'], [/^browser_type$/, 'Typing in the browser'],
   [/^browser_/, 'Using the browser'], [/^web_search$/, 'Searching the web'], [/^read_webpage$/, 'Reading a web page'],
   [/^ask_agent$/, 'Asking the team'], [/^look_at_screen$/, 'Looking at your screen'], [/^app$/, 'Using an app on your PC'], [/^discord_screen$/, 'Sharing your screen in Discord'],
   [/(email|mail|inbox)/, 'Checking email'], [/(remember|memory|recall|forget)/, 'Going through memory'], [/remind/, 'Setting a reminder'],

@@ -84,6 +84,7 @@ export function makeTalk(on) {
     const es = new EventSource('/api/events?client=ship');
     es.onmessage = (m) => { let ev; try { ev = JSON.parse(m.data); } catch { return; }
       if (ev.type === 'mic') { mic = ev; on.mic(ev); if (wantMic && ev.available && !ev.on && !ev.error) setMic(true); } else if (ev.type === 'mic-speaking') { if (mic.by === 'ship') on.hearing(ev.on); } else if (ev.type === 'heard') heard(ev);
+      else if (ev.type === 'ship-web') on.web(ev.win);
       else if (ev.type === 'discord') on.discord();
       else if (ev.type === 'discord-speaking') on.discordSpeaking(ev.user, ev.on);
       else if (ev.type === 'thought' && ev.text) on.thought(ev);

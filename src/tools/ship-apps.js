@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, showWindow, windows } from './apps.js';
+import { kindOf } from './ship-files.js';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ship-apps.ps1');
 let groupsFile = '', items = null, reading = null;
@@ -24,8 +25,19 @@ function read() {
 /** Every shortcut on the desktop. The last list is given at once and read again behind it, so new ones show next time. */
 export async function shipApps() {
   const list = items ? (read().catch(() => {}), items) : await read();
-  return list.map(({ id, name, group, dir, png }) => ({ id, name, group, dir, icon: png ? `data:image/png;base64,${png}` : '' }));
+  return list.map((i) => ({ ...i, view: viewOf(i)?.kind || '' })).map(({ id, name, group, dir, png, view }) => ({ id, name, group, dir, view, icon: png ? `data:image/png;base64,${png}` : '' }));
 }
+
+// what can also open inside the ship, in a floating window: a folder, a file it can show, a web page or a browser
+function viewOf(i) {
+  if (i.kind === 'shell') return i.target === 'thispc' || /^[a-z]:\\/i.test(i.target) ? { kind: 'folder', path: i.target } : null;
+  if (i.dir) return { kind: 'folder', path: /^[a-z]:\\/i.test(i.target) ? i.target : i.path };
+  if (/^https?:\/\//i.test(i.target)) return { kind: 'web', url: i.target };
+  if (/\\(chrome|brave|msedge|firefox|opera|vivaldi|chrome_proxy|msedge_proxy)\.exe$/i.test(i.target)) { const url = /https?:\/\/[^\s"]+/i.exec(i.args || '')?.[0]; return url || !/--app/i.test(i.args || '') ? { kind: 'web', url: url || '' } : null; } // an installed web app doesn't say its address
+  const file = /\.lnk$/i.test(i.path) ? i.target : i.path; const k = file ? kindOf(file) : 'other';
+  return k !== 'other' && (k !== 'text' || /\.(txt|md|log|csv|json|srt)$/i.test(file)) ? { kind: 'file', path: file } : null; // a script or a saved web page keeps opening as it did
+}
+export async function shipView(id) { const i = (items || await read()).find((x) => x.id === id), v = i && viewOf(i); if (!v) throw new Error('that one only opens in its own window'); return { ...v, name: i.name }; }
 
 // the program a shortcut starts, when it is one: its open window can then be found again
 const program = (i) => { const m = /([^\\/]+)\.exe$/i.exec(i.target || ''); return m && !/^(update|launcher|steam|explorer|cmd|powershell|wscript|python|node)$/i.test(m[1]) ? m[1].toLowerCase() : ''; };

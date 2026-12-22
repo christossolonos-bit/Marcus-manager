@@ -31,3 +31,30 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .tag { left: 0; top: 0; text-align: center; font-size: 14px; text-shadow: 0 1px 4px #000; max-width: 260px; }
 .tag b { display: block; font-weight: 600; color: #dff7ff; } .tag i { display: block; font-style: normal; font-size: 12px; color: #ffd27a; }
 .bubble { display: inline-block; background: #eaf8ffe8; color: #06202c; text-shadow: none; border-radius: 10px; padding: 4px 11px; margin-bottom: 6px; } .bubble:empty { display: none; }
+/* floating windows */
+#wins { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+.win { position: absolute; display: flex; flex-direction: column; pointer-events: auto; background: #04121df2; border: 1px solid #2fc6ee; border-radius: 10px; box-shadow: 0 0 34px #00a8d855, 0 14px 40px #000a; overflow: hidden; outline: none; animation: winin .22s ease-out; }
+.win:focus-within { border-color: #8df0ff; }
+@keyframes winin { from { opacity: 0; transform: scale(.94); } }
+@media (prefers-reduced-motion: reduce) { .win { animation: none; } }
+.win header { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 14px; background: #06283acc; border-bottom: 1px solid #1d5a70; cursor: move; touch-action: none; user-select: none; }
+.win header b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 60px; max-width: 34%; }
+.win .tools { flex: 1; display: flex; gap: 6px; align-items: center; min-width: 0; }
+.win header button { background: none; border: 1px solid transparent; border-radius: 6px; min-width: 32px; height: 30px; padding: 0 7px; line-height: 1; } .win button:disabled { opacity: .35; cursor: default; }
+.win header button:not(:disabled):hover, .win header button:focus-visible { border-color: #2fc6ee; background: #0a4058; } .win header .x:hover { background: #8a2320 !important; border-color: #ff8d80 !important; }
+.win input { flex: 1; min-width: 60px; font: inherit; font-size: 14px; color: #fff; background: #020a12; border: 1px solid #1d5a70; border-radius: 6px; padding: 4px 10px; outline: none; } .win input:focus { border-color: #2fc6ee; } .files ~ *, .win .tools input:not(.address) { max-width: 240px; margin-left: auto; }
+.win .body { flex: 1; min-height: 0; overflow: auto; position: relative; outline: none; }
+.win .foot { margin: 0; padding: 7px 14px; font-size: 14px; color: #ffd89a; background: #1e1606; border-top: 1px solid #6b4d14; }
+.win .grip { position: absolute; right: 0; bottom: 0; width: 20px; height: 20px; cursor: nwse-resize; touch-action: none; background: linear-gradient(135deg, transparent 55%, #2fc6ee 55%, #2fc6ee 62%, transparent 62%, transparent 75%, #2fc6ee 75%, #2fc6ee 82%, transparent 82%); }
+.win.moving .body { pointer-events: none; }
+.files { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 6px; padding: 12px; outline: none; }
+.file { background: none; border: 1px solid transparent; border-radius: 8px; padding: 8px 6px; display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; } .file:hover, .file:focus-visible { background: #0a3246; border-color: #2a6f88; outline: none; }
+.file .pic { height: 58px; font-size: 42px; line-height: 58px; } .file .pic img { width: 92px; height: 58px; object-fit: contain; display: block; } .file .n { font-size: 13px; line-height: 1.25; max-width: 100%; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; } .file small { font-size: 11px; color: #8fb4c4; }
+.none { grid-column: 1 / -1; text-align: center; color: #9cc3d2; padding: 24px; margin: 0; }
+.body.image, .body.video, .body.audio { display: grid; place-items: center; overflow: hidden; background: #010509; } .body.image img, .body.video video { width: 100%; height: 100%; object-fit: contain; min-height: 0; } .body.audio audio { width: 90%; } .body.pdf { overflow: hidden; } .body.pdf iframe { width: 100%; height: 100%; border: 0; background: #fff; display: block; }
+.body.text pre { margin: 0; padding: 14px 18px; white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.5 Consolas, monospace; color: #dff2fb; user-select: text; }
+.body.web { overflow: hidden; background: #fff; } .body.web .page { width: 100%; height: 100%; display: block; user-select: none; touch-action: none; } .body.web .none { position: absolute; inset: 0; display: grid; place-content: center; background: #04121d; }
+.body.web .keys { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; pointer-events: none; }
+.webwin.loading header { border-bottom-color: #ffd27a; }
+.list, .ask { position: absolute; background: #04121dfa; border: 1px solid #2fc6ee; border-radius: 8px; z-index: 2; } .list { width: 226px; max-height: 45%; overflow: auto; padding: 4px; } .list button { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 5px; padding: 5px 9px; font-size: 14px; } .list button:hover, .list button:focus-visible, .list .at { background: #0a4058; outline: none; }
+.ask { left: 50%; top: 14%; transform: translateX(-50%); width: min(460px, 86%); padding: 16px; } .ask p { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; } .ask input { width: 100%; margin-bottom: 12px; } .ask button { background: #06283a; border: 1px solid #2fc6ee; border-radius: 6px; padding: 6px 18px; margin-right: 10px; }

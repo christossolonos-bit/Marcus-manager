@@ -23,7 +23,10 @@ import { setSeer } from './tools/index.js';
 import { initApps } from './tools/apps.js';
 import { initBrowserRoutines } from './tools/browser-routines.js';
 import { initPc, readings } from './tools/pc.js';
-import { initShipApps, shipApps, shipRunning, shipOpen } from './tools/ship-apps.js';
+import { initShipApps, shipApps, shipRunning, shipOpen, shipView } from './tools/ship-apps.js';
+import { shipFolder, shipText, shipFile, shipFileOpen } from './tools/ship-files.js';
+import { initSignins, listSignins, saveSignin, deleteSignin } from './tools/signins.js';
+import { initShipWeb, shipWebOpen, shipWebClose, shipWebPicture, shipWebInput, shipWebDo, stopShipWeb } from './tools/ship-web.js';
 import { shipJoin, shipLeave, shipFace } from './tools/ship-discord.js';
 import { startWallpaper } from './tools/wallpaper.js';
 import { startWakeWord } from './tools/wake.js';
@@ -64,6 +67,8 @@ initApps(DATA);
 initBrowserRoutines(DATA);
 initPc(DATA);
 initShipApps(DATA);
+initSignins(DATA);
+initShipWeb(DATA, (s) => { const line = `data: ${JSON.stringify({ type: 'ship-web', win: s })}\n\n`; for (const c of shipClients) c.write(line); });
 initActions(DATA);
 initGuests(DATA);
 initMemory(DATA, cfg.timezone);
@@ -284,6 +289,7 @@ if (WATCH_MIN > 0) {
 }
 
 const toShip = (obj) => { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const c of shipClients) c.write(line); };
+process.on('exit', stopShipWeb);
 let mapSoon = null; setVoiceMapHook(() => { if (shipClients.size) mapSoon ||= setTimeout(() => { mapSoon = null; toShip({ type: 'discord' }); }, 250); });
 setSpeakingHook((user, on) => toShip({ type: 'discord-speaking', user, on }));
 onThought((t) => broadcast({ type: 'thought', ...t }));
@@ -545,6 +551,36 @@ async function route(req, res) {
     if (!/^application\/json/i.test(req.headers['content-type'] || '')) return sendJson(res, 415, { error: 'JSON only' });
     const { id } = await readBody(req);
     try { return sendJson(res, 200, await shipOpen(String(id || ''))); } catch (e) { return sendJson(res, 422, { error: e.message }); }
+  }
+  // Chris's saved sign-ins. Only this app's own page on this PC may ask, and a password never comes back out.
+  if (pathname === '/api/signins' || pathname.startsWith('/api/signins/')) {
+    const site = req.headers['sec-fetch-site'];
+    if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '') || (site && site !== 'same-origin') || (method !== 'GET' && !/^application\/json/i.test(req.headers['content-type'] || ''))) return sendJson(res, 403, { error: 'Only the page on this PC can use this' });
+    try {
+      if (method === 'GET' && pathname === '/api/signins') return sendJson(res, 200, { signins: listSignins() });
+      if (method === 'POST' && pathname === '/api/signins') return sendJson(res, 200, await saveSignin(await readBody(req, 20_000)));
+      const m = /^\/api\/signins\/([a-f0-9-]{36})\/delete$/.exec(pathname); if (method === 'POST' && m) { deleteSignin(m[1]); return sendJson(res, 200, { ok: true }); }
+      return sendJson(res, 404, { error: 'Not found' });
+    } catch (e) { return sendJson(res, 422, { error: e instanceof SyntaxError ? 'That could not be read' : e.message }); }
+  }
+  // the ship's floating windows: folders, files and web pages. Only the ship's own page may ask, from this PC.
+  if (/^\/api\/ship\/(view|folder|file|text|web)\b/.test(pathname)) {
+    const site = req.headers['sec-fetch-site'];
+    if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '') || (site && site !== 'same-origin') || (method === 'POST' && !/^application\/json/i.test(req.headers['content-type'] || ''))) return sendJson(res, 403, { error: 'Only the ship can use this' });
+    const q = new URL(req.url, 'http://x').searchParams, web = /^\/api\/ship\/web\/([a-f0-9-]{36})(?:\/(picture|input|do|close))?$/.exec(pathname);
+    try {
+      if (method === 'GET' && pathname === '/api/ship/view') return sendJson(res, 200, await shipView(String(q.get('id'))));
+      if (method === 'GET' && pathname === '/api/ship/folder') return sendJson(res, 200, await shipFolder(q.get('path')));
+      if (method === 'GET' && pathname === '/api/ship/text') return sendJson(res, 200, await shipText(q.get('path')));
+      if (method === 'GET' && pathname === '/api/ship/file') return await shipFile(req, res, q.get('path'));
+      if (method === 'POST' && pathname === '/api/ship/file/open') return sendJson(res, 200, await shipFileOpen((await readBody(req)).path));
+      if (method === 'POST' && pathname === '/api/ship/web') return sendJson(res, 200, await shipWebOpen(await readBody(req)));
+      if (method === 'GET' && web?.[2] === 'picture') return shipWebPicture(web[1], res);
+      if (method === 'POST' && web?.[2] === 'input') return sendJson(res, 200, await shipWebInput(web[1], (await readBody(req)).events));
+      if (method === 'POST' && web?.[2] === 'do') return sendJson(res, 200, await shipWebDo(web[1], await readBody(req)));
+      if (method === 'POST' && web?.[2] === 'close') { await shipWebClose(web[1]); return sendJson(res, 200, { ok: true }); }
+      return sendJson(res, 404, { error: 'Not found' });
+    } catch (e) { return res.headersSent ? res.destroy() : sendJson(res, 422, { error: e.code === 'ENOENT' ? 'it is not there any more' : e.message }); }
   }
   // the ship's Discord room
   if (method === 'GET' && pathname === '/api/ship/discord') return sendJson(res, 200, { ...voiceMap(), agent: (store.findAgent(process.env.DISCORD_AGENT || 'luna') || store.getAgent('main'))?.id });
