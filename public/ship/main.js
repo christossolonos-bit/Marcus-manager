@@ -6,6 +6,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { makeBridge, ROOM } from './bridge.js';
+import { makeDeck } from './deck.js';
 import { Person, Life, Floor, turnTo } from './crew.js';
 import { makeTalk } from './talk.js';
 
@@ -25,7 +26,7 @@ let quality = 1;
 function size() { const w = innerWidth, h = innerHeight; camera.aspect = w / h; camera.updateProjectionMatrix(); const px = Math.min(devicePixelRatio, 1440 / h) * quality; composer.setPixelRatio(px); composer.setSize(w, h); renderer.setPixelRatio(px); renderer.setSize(w, h, false); }
 addEventListener('resize', size); size();
 
-const bridge = makeBridge(); scene.add(bridge.group); const floor = new Floor(bridge.solid);
+const bridge = makeBridge(); scene.add(bridge.group); let deck = null, floor = null; // the floor is laid when the app deck is known
 const hour = new Date().getHours(); bridge.light(hour >= 22 || hour < 7 ? 0.55 : 1); // the ship dims its lights at night
 
 // ---------- the crew ----------
@@ -33,8 +34,9 @@ let hero, crew = [], everyone = []; const lives = {}; const tags = new Map();
 function tagFor(l) { const d = document.createElement('div'); d.className = 'tag'; const b = document.createElement('span'); b.className = 'bubble'; const n = document.createElement('b'); n.textContent = l.who.name; const s = document.createElement('i'); d.append(b, n, s); $('hud').append(d); tags.set(l, { d, b, s }); }
 
 let boarded = false, hudTimer = null;
+let say;
 const talk = makeTalk({
-  caption(name, text) { clearTimeout(hudTimer); $('caption').hidden = !text; $('who').textContent = name; $('said').textContent = text; $('caption').scrollTop = 1e6; hudTimer = setTimeout(function hide() { if (talk.busy) hudTimer = setTimeout(hide, 2500); else $('caption').hidden = true; }, 9000); },
+  caption: say = function say(name, text) { clearTimeout(hudTimer); $('caption').hidden = !text; $('who').textContent = name; $('said').textContent = text; $('caption').scrollTop = 1e6; hudTimer = setTimeout(function hide() { if (talk.busy) hudTimer = setTimeout(hide, 2500); else $('caption').hidden = true; }, 9000); },
   note(text) { this.caption('', text); },
   card(ev) { $('card').hidden = !ev; if (ev) { $('cardText').textContent = `${ev.name} wants to: ${ev.summary}`; $('cardDetail').textContent = [ev.detail, ev.check?.text].filter(Boolean).join('\n'); } },
   mic(s) { const mine = s.on && s.by === 'ship', b = $('mic'); b.classList.toggle('on', mine && s.ready); b.classList.toggle('wait', mine && !s.ready); $('micText').textContent = s.error ? 'Mic problem' : !mine ? 'Mic off' : s.ready ? `Listening · ${talk.nameOf(talk.current)}` : 'Mic starting'; b.title = s.error || 'Microphone (M)'; lastMic = s; },
@@ -74,8 +76,20 @@ function around() { // what E would do here
   if (l && l.mode === 'with' && l.who.id === talk.current && (talk.busy || (lastMic?.on && lastMic.by === 'ship'))) return null;
   if (l && (!s || dl < s[0] + 0.3)) return { text: `E  Talk to ${l.who.name}`, do() { talk.pick(l.who.id); if (!(lastMic?.on && lastMic.by === 'ship')) openType(); } };
   if (s && s[0] < 1.15) return { text: s[1] === bridge.captain ? 'E  Take the captain\'s chair' : 'E  Sit down', do() { sitting = s[1]; hero.move = null; hero.sitOn(s[1]); } };
-  if (Math.hypot(hero.pos.x, hero.pos.z - ROOM.back) < 2.4) return { text: 'The app deck is still being built' }; return null;
+  const a = deck.stands.map((x) => [Math.hypot(x.px - hero.pos.x, x.pz - hero.pos.z), x]).sort((p, q) => p[0] - q[0])[0];
+  if (a && a[0] < 1.05) return { text: `E  ${a[1].open ? 'Go to' : 'Open'} ${a[1].app.name}`, do() { openApp(a[1]); } };
+  return null;
 }
+let opening = -1e9;
+async function openApp(s) {
+  if (performance.now() - opening < 2500) return; opening = performance.now(); // one press, one start
+  hero.face = s.face; hero.gesture('Interact'); say('', `${s.open ? 'Going to' : 'Opening'} ${s.app.name}…`);
+  const r = await fetch('/api/ship/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: s.app.id }) }).then((x) => x.json()).catch((e) => ({ error: e.message }));
+  if (r.error) return say('', `${s.app.name} did not open: ${r.error}`);
+  document.exitPointerLock?.(); restSoon = s.room === 'Games'; setTimeout(running, 4000); // a game gets the graphics card to itself at once
+}
+async function running() { try { deck.running((await (await fetch('/api/ship/running')).json()).ids); } catch { /* the lamps stay as they are */ } }
+let restSoon = false;
 function use() { around()?.do?.(); }
 
 const eye = new THREE.Vector3(), aim = new THREE.Vector3(), dir = new THREE.Vector3(), tmp = new THREE.Vector3(), side = new THREE.Vector3(); let camD = 3;
@@ -86,6 +100,10 @@ function steer(dt) {
   const run = keys.has('ShiftLeft') || keys.has('ShiftRight'); hero.move = f || r ? { face: yaw + Math.atan2(-r, f), speed: run ? 4.6 : 2.0 } : null; hero.viewFace = yaw;
   if (first && !f && !r && !sitting) hero.face = turnTo(hero.face, yaw, dt * 8);
 }
+function roomFor(x, y, z) { // is this spot inside a room, with a little space to its walls?
+  if (y < 0.25) return false;
+  return floor.regions.some((r) => { const e = r.gate || !r.name ? 0.25 : 0.4, ends = r.gate || !r.name ? 0 : e; if (y > r.h - 0.35) return false; if (r.name === 'Bridge') return Math.abs(x) < r.x1 - 0.45 - Math.max(0, y - 3.0) * 0.9 && z > r.z0 + 0.5 && z < r.z1 - 0.4; return r.gate ? x > r.x0 && x < r.x1 && z > r.z0 + e && z < r.z1 - e : x > r.x0 + e && x < r.x1 - e && z > r.z0 + ends && z < r.z1 - ends; });
+}
 let fixed = null; // for tests: a camera that stays put
 function look(dt) {
   if (fixed) { camera.position.set(...fixed.slice(0, 3)); camera.lookAt(...fixed.slice(3)); hero.root.visible = true; return; }
@@ -93,7 +111,7 @@ function look(dt) {
   hero.bones.Head.getWorldPosition(tmp); const headY = hero.pos.y + (sitting ? tmp.y - hero.pos.y : hero.height - 0.16);
   hero.root.visible = !first; if (first) { eye.set(tmp.x, headY + 0.06, tmp.z).addScaledVector(dir, 0.12); camera.position.copy(eye); } else {
     aim.set(hero.pos.x, headY - 0.02, hero.pos.z).addScaledVector(side, 0.42); let want = dist; // the camera stays inside the room
-    for (let d = 0.3; d <= dist; d += 0.15) { const x = aim.x - dir.x * d, y = aim.y - dir.y * d, z = aim.z - dir.z * d, lim = ROOM.x - 0.45 - Math.max(0, y - 3.0) * 0.9; if (Math.abs(x) > lim || z > ROOM.back - 0.4 || z < ROOM.front + 0.5 || y < 0.25 || y > ROOM.h - 0.45) { want = d - 0.15; break; } }
+    for (let d = 0.3; d <= dist; d += 0.15) { if (!roomFor(aim.x - dir.x * d, aim.y - dir.y * d, aim.z - dir.z * d)) { want = d - 0.15; break; } }
     want = Math.max(0.35, want); camD = want < camD ? want : camD + (want - camD) * Math.min(1, dt * 5); camera.position.copy(aim).addScaledVector(dir, -camD); hero.root.visible = camD > 0.7;
   }
   camera.lookAt(tmp.copy(camera.position).add(dir));
@@ -106,23 +124,31 @@ function labels() {
 
 // ---------- the clock: full speed while he is here, slow when another window is in front, stopped after a minute of that ----------
 let last = 0, time = 0, awayAt = 0, slow = 0, frames = 0, spent = 0, paused = false;
-function wake() { awayAt = performance.now(); if (paused) { paused = false; $('place').textContent = 'Bridge'; last = 0; requestAnimationFrame(frame); } }
+function wake() { awayAt = performance.now(); if (paused) { paused = false; last = 0; requestAnimationFrame(frame); } }
 addEventListener('focus', wake); document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
 const always = new URLSearchParams(location.search).has('always'); // for tests: keeps going without the focus
 const PAUSE = (Number(new URLSearchParams(location.search).get('pause')) || 60) * 1000;
 function frame(now) {
-  if (paused) return; const here = always || document.hasFocus(); if (here) awayAt = now; const away = now - awayAt;
-  if (!here && away > PAUSE && !talk.busy) { paused = true; $('place').textContent = 'Paused. Click to go on.'; return; }
+  if (paused) return; const here = always || document.hasFocus(); if (here) { awayAt = now; if (now - opening > 9000) restSoon = false; } const away = now - awayAt;
+  if (!here && away > (restSoon ? Math.min(PAUSE, 6000) : PAUSE) && !talk.busy) { paused = true; $('place').textContent = 'Paused. Click to go on.'; return; }
   requestAnimationFrame(frame); const gap = here ? 1000 / 61 - 3 : 1000 / 12; if (now - last < gap) return;
   const real = last ? now - last : 16; last = now; step(Math.min(0.06, real / 1000)); composer.render(); if (here && boarded) judge(real);
 }
 function judge(ms) { // a slower graphics card gets a slightly smaller picture instead of a jerky one
   frames++; spent += Math.min(ms, 200); if (frames < 90) return; const avg = spent / frames; frames = spent = 0; if (avg > 23 && quality > 0.55) { if (++slow > 1) { quality -= 0.12; slow = 0; size(); } } else slow = 0;
 }
+// the lamp that makes the shadows: over the bridge, or following him on the app deck
+const over = { on: true, p: bridge.key.position.clone(), t: bridge.key.target.position.clone(), full: bridge.key.userData.power };
+function follow(dt) {
+  const k = bridge.key, home = hero.pos.z < ROOM.back + 1; const full = (home ? over.full : 26) * bridge.level;
+  if (home !== over.on) { k.intensity -= k.intensity * Math.min(1, dt * 9); if (k.intensity < 1) { over.on = home; if (home) { k.position.copy(over.p); k.target.position.copy(over.t); } } } else k.intensity += (full - k.intensity) * Math.min(1, dt * 5);
+  if (!over.on) { k.position.set(hero.pos.x * 0.85, 3.35, hero.pos.z + 1.6); k.target.position.set(hero.pos.x, 0, hero.pos.z - 0.3); }
+}
 function step(dt) {
   time += dt; if (boarded) { steer(dt); hero.update(dt, everyone); } else { yaw = Math.sin(time * 0.12) * 0.35; hero.update(dt, everyone); }
   for (const l of crew) { l.update(dt, crew); l.person.update(dt, everyone); }
-  bridge.update(time, dt, everyone.some((p) => Math.hypot(p.pos.x, p.pos.z - ROOM.back) < 2.4)); look(dt); labels();
+  bridge.update(time, dt, everyone.some((p) => Math.abs(p.pos.x) < 2.4 && Math.abs(p.pos.z - ROOM.back) < 2.7)); deck.light(dt, hero.pos); follow(dt); look(dt); labels();
+  const here = floor.region(hero.pos.x, hero.pos.z)?.name; if (here && $('place').textContent !== here) $('place').textContent = here;
   const w = lives[talk.current]?.person; talk.place(w ? w.pos : { x: camera.position.x + dir.x, z: camera.position.z + dir.z }, camera.position, dir);
   if (boarded) { spot = typing() ? null : around(); $('prompt').hidden = !spot; if (spot && $('prompt').textContent !== spot.text) $('prompt').textContent = spot.text; }
 }
@@ -131,14 +157,16 @@ function step(dt) {
 async function systems() { try { const r = await (await fetch('/api/ship')).json(); bridge.state.pc = r.pc; } catch { /* the screen says so */ } }
 async function begin() {
   const { name, agents } = await talk.start(); $('shipName').textContent = `${name}'s ship`; document.title = `${name}'s ship`; bridge.state.agents = agents;
+  $('load').textContent = 'Reading your desktop…'; const apps = await fetch('/api/ship/apps').then((r) => r.json()).then((r) => r.apps || []).catch(() => []);
+  deck = makeDeck(apps, bridge); scene.add(deck.group); bridge.solid.push(...deck.solid); bridge.regions.push(...deck.regions); bridge.places.push(...deck.places); floor = new Floor(bridge.solid, bridge.regions);
   const aboard = agents.filter((a) => CREW[a.id]); let n = 0; const tick = (p) => { $('load').textContent = `Bringing the crew aboard, ${++n} of ${aboard.length + 1}`; return p; };
   const [me, ...rest] = await Promise.all([Person.load('/ship/models/astronaut.glb', 1.82, floor, bridge).then(tick), ...aboard.map((a) => Person.load(`/ship/models/${CREW[a.id].model}.glb`, CREW[a.id].height, floor, bridge).then(tick))]);
   hero = me; hero.pos.set(0, 0, 7.4); scene.add(hero.root); const at = [[1.9, -5.0], [-1.9, -4.6]];
   rest.forEach((p, i) => { p.pos.set(...[at[i][0], 0, at[i][1]]); p.face = Math.PI; scene.add(p.root); const l = new Life(aboard[i], p, bridge, () => hero); l.live = bridge.state.live[aboard[i].id] || null; crew.push(l); lives[aboard[i].id] = l; tagFor(l); });
-  everyone = [hero, ...rest]; systems(); setInterval(() => { if (!paused) systems(); }, 10000);
+  everyone = [hero, ...rest]; systems(); setInterval(() => { if (!paused) { systems(); if (hero.pos.z > ROOM.back) running(); } }, 10000); running();
   $('load').textContent = `${rest.length ? rest.map((_, i) => aboard[i].name).join(' and ') : 'Nobody'} on the bridge.`; $('go').hidden = false; requestAnimationFrame(frame); $('goMic').focus();
 }
 function board(mic) { boarded = true; yaw = 0; $('start').hidden = true; $('hud').hidden = false; canvas.tabIndex = 0; canvas.focus(); talk.sound(); if (!always) { full(); lock(); } if (mic) talk.setMic(true); setTimeout(() => $('help').classList.add('gone'), 25000); }
 $('goMic').onclick = () => board(true); $('goQuiet').onclick = () => board(false);
-begin().catch((e) => { console.error(e); $('load').textContent = `The ship could not start: ${e.message}`; });
-if (always) Object.assign(window, { ship: { talk, camera, crew, lives, bridge, renderer, floor, get hero() { return hero; }, set yaw(v) { yaw = v; }, get yaw() { return yaw; }, set pitch(v) { pitch = v; }, set fixed(v) { fixed = v; }, get quality() { return quality; }, step, render: () => composer.render(), keys } });
+begin().then(() => window.shipReady?.()).catch((e) => { console.error(e); $('load').textContent = `The ship could not start: ${e.message}`; });
+if (always) window.shipReady = () => Object.assign(window, { ship: { talk, camera, crew, lives, bridge, renderer, deck, floor, running, say, roomFor, get prompt() { return $('prompt').hidden ? '' : $('prompt').textContent; }, use, get hero() { return hero; }, set yaw(v) { yaw = v; }, get yaw() { return yaw; }, set pitch(v) { pitch = v; }, set fixed(v) { fixed = v; }, get quality() { return quality; }, step, render: () => composer.render(), keys } });

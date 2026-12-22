@@ -1,7 +1,6 @@
 // The people on board: how they walk, sit, look and find their way, and what the agents do when nobody needs them.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { ROOM } from './bridge.js';
 
 const UP = new THREE.Vector3(0, 1, 0), q1 = new THREE.Quaternion(), q2 = new THREE.Quaternion(), v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), m1 = new THREE.Matrix4();
 const near = (a, b, k) => a + (b - a) * Math.min(1, k);
@@ -11,13 +10,15 @@ export const facing = (from, to) => Math.atan2(from.x - to.x, from.z - to.z);
 
 // ---------- finding a way round the furniture ----------
 export class Floor {
-  constructor(solid) {
-    this.solid = solid; this.s = 0.25; this.w = Math.round(2 * ROOM.x / this.s); this.h = Math.round((ROOM.back - ROOM.front) / this.s);
+  constructor(solid, regions) {
+    this.solid = solid; this.regions = regions; this.s = 0.25; const lo = (k) => Math.min(...regions.map((r) => r[k])), hi = (k) => Math.max(...regions.map((r) => r[k]));
+    this.x0 = lo('x0'); this.z0 = lo('z0'); this.w = Math.round((hi('x1') - this.x0) / this.s); this.h = Math.round((hi('z1') - this.z0) / this.s);
     this.free = new Uint8Array(this.w * this.h);
-    for (let j = 0; j < this.h; j++) for (let i = 0; i < this.w; i++) { const p = this.at(i, j); this.free[j * this.w + i] = this.blocked(p.x, p.z, 0.3) ? 0 : 1; }
+    for (let j = 0; j < this.h; j++) for (let i = 0; i < this.w; i++) { const p = this.at(i, j); this.free[j * this.w + i] = !this.region(p.x, p.z) || this.blocked(p.x, p.z, 0.3) ? 0 : 1; }
   }
-  at(i, j) { return { x: -ROOM.x + (i + 0.5) * this.s, z: ROOM.front + (j + 0.5) * this.s }; }
-  cell(p) { return [Math.max(0, Math.min(this.w - 1, Math.floor((p.x + ROOM.x) / this.s))), Math.max(0, Math.min(this.h - 1, Math.floor((p.z - ROOM.front) / this.s)))]; }
+  region(x, z) { return this.regions.find((r) => x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1); }
+  at(i, j) { return { x: this.x0 + (i + 0.5) * this.s, z: this.z0 + (j + 0.5) * this.s }; }
+  cell(p) { return [Math.max(0, Math.min(this.w - 1, Math.floor((p.x - this.x0) / this.s))), Math.max(0, Math.min(this.h - 1, Math.floor((p.z - this.z0) / this.s)))]; }
   blocked(x, z, r) { return this.solid.some((o) => o.r ? Math.hypot(x - o.x, z - o.z) < o.r + r : Math.hypot(Math.max(0, Math.abs(x - o.x) - o.hx), Math.max(0, Math.abs(z - o.z) - o.hz)) < r); }
   /** Pushes a walker out of anything it touches, so it slides along instead of stopping. */
   push(p, r) {
@@ -39,10 +40,12 @@ export class Floor {
   path(from, to) {
     const [si, sj] = this.open(from), [ti, tj] = this.open(to), W = this.w, start = sj * W + si, goal = tj * W + ti;
     const g = new Float32Array(W * this.h).fill(1e9), came = new Int32Array(W * this.h).fill(-1), done = new Uint8Array(W * this.h), heap = [[0, start]]; g[start] = 0;
+    const up = (e) => { let i = heap.push(e) - 1; while (i && heap[(i - 1) >> 1][0] > heap[i][0]) { const q = (i - 1) >> 1; [heap[i], heap[q]] = [heap[q], heap[i]]; i = q; } };
+    const least = () => { const t = heap[0], e = heap.pop(); if (heap.length) { heap[0] = e; for (let i = 0; ;) { let k = 2 * i + 1; if (k >= heap.length) break; if (k + 1 < heap.length && heap[k + 1][0] < heap[k][0]) k++; if (heap[k][0] >= heap[i][0]) break; [heap[i], heap[k]] = [heap[k], heap[i]]; i = k; } } return t; };
     while (heap.length) {
-      let k = 0; for (let i = 1; i < heap.length; i++) if (heap[i][0] < heap[k][0]) k = i; const c = heap.splice(k, 1)[0][1]; if (c === goal) break; if (done[c]) continue; done[c] = 1;
+      const c = least()[1]; if (c === goal) break; if (done[c]) continue; done[c] = 1;
       const ci = c % W, cj = (c / W) | 0;
-      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { if (!di && !dj) continue; const i = ci + di, j = cj + dj; if (i < 0 || j < 0 || i >= W || j >= this.h) continue; const n = j * W + i; if (!this.free[n] || (di && dj && (!this.free[cj * W + i] || !this.free[j * W + ci]))) continue; const v = g[c] + (di && dj ? 1.414 : 1); if (v < g[n]) { g[n] = v; came[n] = c; heap.push([v + Math.hypot(i - ti, j - tj), n]); } }
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { if (!di && !dj) continue; const i = ci + di, j = cj + dj; if (i < 0 || j < 0 || i >= W || j >= this.h) continue; const n = j * W + i; if (!this.free[n] || (di && dj && (!this.free[cj * W + i] || !this.free[j * W + ci]))) continue; const v = g[c] + (di && dj ? 1.414 : 1); if (v < g[n]) { g[n] = v; came[n] = c; up([v + Math.hypot(i - ti, j - tj), n]); } }
     }
     if (goal !== start && came[goal] < 0) return [];
     const cells = []; for (let c = goal; c !== -1 && c !== start; c = came[c]) cells.push(this.at(c % W, (c / W) | 0)); cells.reverse();
@@ -82,7 +85,7 @@ export class Person {
   update(dt, others) {
     this.t += dt; let want = 0;
     if (this.path.length) {
-      const n = this.path[0], d = Math.hypot(n.x - this.pos.x, n.z - this.pos.z), last = this.path.length === 1; want = this.running ? 4.0 : 1.55; if (last) want = Math.min(want, 0.5 + d * 2.6);
+      const n = this.path[0], d = Math.hypot(n.x - this.pos.x, n.z - this.pos.z), last = this.path.length === 1; want = this.running ? (this.path.length > 3 ? 5.2 : 4.0) : 1.55; if (last) want = Math.min(want, 0.5 + d * 2.6);
       if (d < (last ? 0.07 : 0.22)) { this.path.shift(); if (!this.path.length) { this.arrived = true; want = 0; } } else { const f = facing(this.pos, n); this.face = turnTo(this.face, f, dt * 9); const step = Math.min(d, this.speed * dt); this.pos.x += (n.x - this.pos.x) / d * step; this.pos.z += (n.z - this.pos.z) / d * step; }
     } else if (this.move) { want = this.move.speed; if (want) { this.face = turnTo(this.face, this.move.face, dt * 11); this.pos.x -= Math.sin(this.move.face) * this.speed * dt; this.pos.z -= Math.cos(this.move.face) * this.speed * dt; } } else if (this.faceTo && !this.seat) this.face = turnTo(this.face, facing(this.pos, this.faceTo), dt * 5);
     else if (this.faceDir != null && !this.seat) this.face = turnTo(this.face, this.faceDir, dt * 5);
@@ -122,7 +125,7 @@ export class Person {
 }
 
 // ---------- an agent's own life ----------
-const SMALL = { window: ['Look at that view.', 'Quiet out there.', 'The clouds are moving.'], coffee: ['One more coffee.', 'This machine is older than me.'], holo: ['All steady.', 'Good readings.'], systems: ['Systems look fine.'], crew: ['Everyone is on board.'], sofa: ['Just five minutes.', 'Comfortable, this one.'], station: ['Checking my station.'], chat: ['How was your watch?', 'Did you see the planet?', 'All good at your end?', 'Same time tomorrow?'] };
+const SMALL = { window: ['Look at that view.', 'Quiet out there.', 'The clouds are moving.'], coffee: ['One more coffee.', 'This machine is older than me.'], holo: ['All steady.', 'Good readings.'], systems: ['Systems look fine.'], crew: ['Everyone is on board.'], sofa: ['Just five minutes.', 'Comfortable, this one.'], station: ['Checking my station.'], deck: ['Everything is where it should be.', 'Chris has a lot of these.', 'Just looking around.'], chat: ['How was your watch?', 'Did you see the planet?', 'All good at your end?', 'Same time tomorrow?'] };
 const pick = (a) => a[Math.random() * a.length | 0];
 
 export class Life {
@@ -140,7 +143,7 @@ export class Life {
   get here() { const p = this.person, h = this.hero(); return Math.hypot(p.pos.x - h.pos.x, p.pos.z - h.pos.z) < 2.6; }
   spotBy(h, crew) { // about 1.5 m from him, where he can see it, on free floor and not on top of the others
     const f = h.viewFace ?? h.face; let best = null, bs = 1e9; const mates = crew.filter((c) => c !== this && c.mode === 'with');
-    for (let i = 0; i < 16; i++) { const a = f + (i / 16) * Math.PI * 2, s = { x: h.pos.x - Math.sin(a) * 1.55, z: h.pos.z - Math.cos(a) * 1.55 }; if (h.floor.blocked(s.x, s.z, 0.3)) continue; let off = Math.abs(Math.atan2(Math.sin(a - f), Math.cos(a - f))); let c = Math.abs(off - 0.45) * 1.6 + Math.hypot(s.x - this.person.pos.x, s.z - this.person.pos.z) * 0.12; for (const m of mates) if (Math.hypot(m.person.pos.x - s.x, m.person.pos.z - s.z) < 1) c += 5; if (c < bs) { bs = c; best = s; } }
+    for (let i = 0; i < 16; i++) { const a = f + (i / 16) * Math.PI * 2, s = { x: h.pos.x - Math.sin(a) * 1.55, z: h.pos.z - Math.cos(a) * 1.55 }; if (h.floor.blocked(s.x, s.z, 0.3) || !h.floor.clear(h.pos, s)) continue; let off = Math.abs(Math.atan2(Math.sin(a - f), Math.cos(a - f))); let c = Math.abs(off - 0.45) * 1.6 + Math.hypot(s.x - this.person.pos.x, s.z - this.person.pos.z) * 0.12; for (const m of mates) if (Math.hypot(m.person.pos.x - s.x, m.person.pos.z - s.z) < 1) c += 5; if (c < bs) { bs = c; best = s; } }
     return best || { x: h.pos.x, z: h.pos.z + 1.5 };
   }
   leave() { this.mode = 'idle'; this.until = 0; this.person.lookAt = null; this.person.faceTo = null; }
@@ -173,6 +176,6 @@ export class Life {
     if (r < 0.5 && own && !own.by) return this.sitDown(own, 25 + Math.random() * 40, 'station');
     const sofa = B.sofa.find((s) => !s.by); if (r < 0.64 && sofa) return this.sitDown(sofa, 25 + Math.random() * 35, 'sofa');
     const taken = (s) => crew.some((c) => c !== this && c.place === s); const s = pick(B.places.filter((x) => !taken(x) && x !== this.place)); this.place = s; p.go(s); this.until = 1e9; p.faceDir = null;
-    this.then = () => { p.faceDir = s.face; this.until = this.t + 9 + Math.random() * 18; if (s.name === 'coffee' || s.name === 'systems') setTimeout(() => p.gesture('Interact'), 900); if (Math.random() < 0.5) this.say(pick(SMALL[s.name])); };
+    this.then = () => { p.faceDir = s.face; this.until = this.t + 9 + Math.random() * 18; if (s.name === 'coffee' || s.name === 'systems' || s.name === 'deck') setTimeout(() => p.gesture('Interact'), 900); if (Math.random() < 0.5) this.say(pick(SMALL[s.name])); };
   }
 }

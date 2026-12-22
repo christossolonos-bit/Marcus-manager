@@ -29,10 +29,11 @@ const metal = (color, rough, metalness, tex, rep = 1) => {
 };
 const light = (color, power = 2.4) => new THREE.MeshStandardMaterial({ color: 0x000000, emissive: color, emissiveIntensity: power });
 
-export function makeBridge() {
-  const group = new THREE.Group(), solid = [], seats = [], screens = [], moving = [];
+let shared = null;
+/** The building parts every room is made of: materials, boxes, round shapes, screens. */
+export function makeKit(group, screens) {
   const texA = panelTexture(7, 5), texB = panelTexture(41, 5);
-  const M = {
+  const M = shared ||= {
     hull: metal(0x8995a0, 0.68, 0.3, texA, 0.42), mid: metal(0x5c6a77, 0.6, 0.5, texA, 0.6), dark: metal(0x1c242d, 0.55, 0.6, texB, 0.7),
     floor: metal(0x323c46, 0.62, 0.45, texB, 0.24), trim: metal(0x0f151b, 0.35, 0.8), seat: new THREE.MeshStandardMaterial({ color: 0x23303b, roughness: 0.85 }),
     cushion: new THREE.MeshStandardMaterial({ color: 0x7a3f2a, roughness: 0.8 }), cyan: light(CYAN, 1.5), cool: light(0xcfeaff, 1.5), warm: light(WARM, 1.6), red: light(0xff5040, 1.6),
@@ -53,6 +54,23 @@ export function makeBridge() {
   const box = (w, h, d, mat, x, y, z, ry, rx, rz) => put(boxUv(new THREE.BoxGeometry(w, h, d).toNonIndexed(), w, h, d), mat, x, y, z, ry, rx, rz);
   const round = (w, h, d, r, mat, x, y, z, ry, rx, rz) => put(boxUv(new RoundedBoxGeometry(w, h, d, 3, r).toNonIndexed(), w, h, d), mat, x, y, z, ry, rx, rz);
   const tube = (r1, r2, h, mat, x, y, z, seg = 32) => put(new THREE.CylinderGeometry(r1, r2, h, seg), mat, x, y, z);
+  const screen = (w, h, x, y, z, ry, rx, draw, every = 1, curve = 0) => {
+    const c = document.createElement('canvas'); c.width = 1024; c.height = Math.round(1024 * h / w);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+    const geo = new THREE.PlaneGeometry(w, h, curve ? 20 : 1, 1);
+    if (curve) { const p = geo.attributes.position; for (let i = 0; i < p.count; i++) p.setZ(i, p.getX(i) ** 2 * curve); }
+    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: t, transparent: true, toneMapped: false, side: THREE.DoubleSide })); m.position.set(x, y, z); m.rotation.set(rx, ry, 0, 'YXZ'); group.add(m);
+    const s = { mesh: m, tex: t, c, g: c.getContext('2d'), draw, every, next: 0 }; screens.push(s); return s;
+  };
+  const finish = () => { for (const [mat, list] of parts) { const m = new THREE.Mesh(mergeGeometries(list), mat); m.receiveShadow = true; m.castShadow = !mat.emissiveIntensity || mat.emissive.getHex() === 0; group.add(m); } parts.clear(); };
+  return { M, put, box, round, tube, screen, finish };
+}
+// the frame and title of a screen
+export const base = (g, c, title) => { g.clearRect(0, 0, c.width, c.height); g.fillStyle = 'rgba(2,18,30,.82)'; g.fillRect(0, 0, c.width, c.height); g.strokeStyle = '#2fc6ee'; g.lineWidth = 4; g.strokeRect(8, 8, c.width - 16, c.height - 16); g.fillStyle = '#7fe9ff'; g.font = '600 46px Bahnschrift, Segoe UI'; g.textAlign = 'left'; g.fillText(title, 40, 72); g.fillRect(40, 90, c.width - 80, 3); };
+
+export function makeBridge() {
+  const group = new THREE.Group(), solid = [], seats = [], screens = [];
+  const { M, put, box, round, tube, screen, finish } = makeKit(group, screens);
   const { x: X, front: F, back: B, h: H } = ROOM;
 
   // ---------- the shell ----------
@@ -76,7 +94,7 @@ export function makeBridge() {
   for (const s of [-1, 1]) { box(7.4, H, 0.4, M.hull, s * 5.3, H / 2, B); box(7.2, 1.0, 0.1, M.dark, s * 5.3, 0.5, B - 0.24); box(6.8, 0.05, 0.08, M.cool, s * 5.3, 1.08, B - 0.24); }
   box(3.3, H - 2.7, 0.4, M.mid, 0, 2.7 + (H - 2.7) / 2, B); box(3.6, 0.2, 0.6, M.trim, 0, 2.75, B - 0.05);
   for (const s of [-1, 1]) { box(0.22, 2.75, 0.6, M.trim, s * 1.72, 1.37, B - 0.05); box(0.05, 2.4, 0.05, M.warm, s * 1.58, 1.3, B - 0.36); }
-  solid.push({ x: 0, z: B + 0.1, hx: 10, hz: 0.45 });
+  for (const s of [-1, 1]) solid.push({ x: s * 5.8, z: B + 0.1, hx: 4.2, hz: 0.45 });
   const door = [-1, 1].map((s) => { const m = new THREE.Mesh(new RoundedBoxGeometry(1.6, 2.7, 0.16, 3, 0.04), M.mid); m.position.set(s * 0.8, 1.35, B); m.userData.side = s; const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.5, 0.18), M.warm); stripe.position.x = -s * 0.7; m.add(stripe); group.add(m); return m; });
   // the front: a wide window, five panes in a frame
   box(2 * X, 0.75, 0.9, M.dark, 0, 0.37, F + 0.1); box(2 * X, 0.08, 1.0, M.trim, 0, 0.78, F + 0.1); box(2 * X - 1, 0.03, 0.05, M.cyan, 0, 0.7, F + 0.56);
@@ -86,15 +104,6 @@ export function makeBridge() {
   const glass = new THREE.Mesh(new THREE.PlaneGeometry(2 * X, 3.5), new THREE.MeshPhysicalMaterial({ color: 0x88bbdd, transparent: true, opacity: 0.05, roughness: 0.05, metalness: 0 })); glass.position.set(0, 2.45, F + 0.02); group.add(glass);
 
   // ---------- screens ----------
-  const screen = (w, h, x, y, z, ry, rx, draw, every = 1, curve = 0) => {
-    const c = document.createElement('canvas'); c.width = 1024; c.height = Math.round(1024 * h / w);
-    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
-    const geo = new THREE.PlaneGeometry(w, h, curve ? 20 : 1, 1);
-    if (curve) { const p = geo.attributes.position; for (let i = 0; i < p.count; i++) p.setZ(i, p.getX(i) ** 2 * curve); }
-    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: t, transparent: true, toneMapped: false, side: THREE.DoubleSide })); m.position.set(x, y, z); m.rotation.set(rx, ry, 0, 'YXZ'); group.add(m);
-    const s = { mesh: m, tex: t, c, g: c.getContext('2d'), draw, every, next: 0 }; screens.push(s); return s;
-  };
-  const base = (g, c, title) => { g.clearRect(0, 0, c.width, c.height); g.fillStyle = 'rgba(2,18,30,.82)'; g.fillRect(0, 0, c.width, c.height); g.strokeStyle = '#2fc6ee'; g.lineWidth = 4; g.strokeRect(8, 8, c.width - 16, c.height - 16); g.fillStyle = '#7fe9ff'; g.font = '600 46px Bahnschrift, Segoe UI'; g.textAlign = 'left'; g.fillText(title, 40, 72); g.fillRect(40, 90, c.width - 80, 3); };
 
   // ---------- a work place: console, screens, chair ----------
   // face: the way the person looks (0 = towards the window)
@@ -147,7 +156,7 @@ export function makeBridge() {
   const wall = (x, z, ry, draw) => { screen(3.6, 1.7, x, 2.35, z, ry, 0, draw, 2); const s = Math.sign(x); box(0.1, 1.86, 3.76, M.trim, x + s * 0.06, 2.35, z); };
   wall(-8.72, -1.6, Math.PI / 2, (g, c) => { base(g, c, 'CREW'); let y = 150; for (const a of S.agents.slice(0, 6)) { const l = S.live[a.id]; g.font = '600 38px Segoe UI, Segoe UI Emoji'; g.fillStyle = '#eaf9ff'; g.fillText(`${a.icon || ''} ${a.name}`, 44, y); g.font = '30px Segoe UI'; g.fillStyle = l ? '#ffd27a' : '#6fe0a4'; g.fillText(l ? String(l.text || 'Working').slice(0, 28) : 'Ready', 470, y); y += 56; } });
   wall(8.72, 3.6, -Math.PI / 2, (g, c) => { base(g, c, 'SHIP SYSTEMS'); let y = 152; for (const r of S.pc.slice(0, 5)) { g.font = '32px Segoe UI'; g.fillStyle = '#eaf9ff'; g.fillText(r.name, 44, y); g.textAlign = 'right'; g.fillText(r.value, c.width - 44, y); g.textAlign = 'left'; g.fillStyle = '#12394a'; g.fillRect(44, y + 14, c.width - 88, 12); g.fillStyle = r.pct > 88 ? '#ff6a50' : '#2fc6ee'; g.fillRect(44, y + 14, (c.width - 88) * Math.min(1, r.pct / 100), 12); y += 74; } if (!S.pc.length) { g.font = '32px Segoe UI'; g.fillStyle = '#8fb4c4'; g.fillText('No readings at the moment', 44, y); } });
-  screen(2.2, 0.62, 0, 3.35, B - 0.24, Math.PI, 0, (g, c) => { base(g, c, 'APP DECK'); g.font = '40px Segoe UI'; g.fillStyle = '#ffd27a'; g.fillText('Under construction', 40, 170); }, 60);
+  screen(2.2, 0.62, 0, 3.35, B - 0.24, Math.PI, 0, (g, c) => { base(g, c, 'APP DECK'); g.font = '40px Segoe UI'; g.fillStyle = '#ffd27a'; g.fillText('Your apps, through this door', 40, 170); }, 60);
   // lounge: a corner sofa, a low table, a plant
   round(3.6, 0.34, 0.95, 0.1, M.cushion, -6.4, 0.3, 9.5); round(3.6, 0.62, 0.26, 0.1, M.cushion, -6.4, 0.7, 10.02); box(3.6, 0.14, 0.9, M.trim, -6.4, 0.07, 9.5); solid.push({ x: -6.4, z: 9.65, hx: 1.85, hz: 0.6 });
   const sofa = [-7.3, -5.5].map((x) => { const s = { x, z: 9.3, face: 0, y: 0.47, out: { x, z: 8.55 }, soft: true }; seats.push(s); return s; });
@@ -159,10 +168,10 @@ export function makeBridge() {
   // the coffee corner
   round(2.4, 0.95, 0.7, 0.05, M.dark, 6.4, 0.47, 10.3); round(2.5, 0.06, 0.78, 0.03, M.hull, 6.4, 0.97, 10.28); round(0.5, 0.62, 0.45, 0.05, M.trim, 6.9, 1.3, 10.35); box(0.3, 0.04, 0.02, M.warm, 6.9, 1.42, 10.12); tube(0.05, 0.04, 0.1, M.cool, 6.9, 1.05, 10.16, 16); solid.push({ x: 6.4, z: 10.3, hx: 1.25, hz: 0.42 });
 
-  for (const [mat, list] of parts) { const m = new THREE.Mesh(mergeGeometries(list), mat); m.receiveShadow = true; m.castShadow = !mat.emissiveIntensity || mat.emissive.getHex() === 0; group.add(m); }
+  finish();
 
   // ---------- lights ----------
-  const lamps = [];
+  const lamps = []; let level = 1;
   const lamp = (color, power, x, y, z, dist) => { const l = new THREE.PointLight(color, power, dist, 1.8); l.position.set(x, y, z); l.userData.power = power; group.add(l); lamps.push(l); return l; };
   lamp(0xd4ecff, 15, -3.6, 3.9, 4.6, 14); lamp(0xd4ecff, 15, 3.6, 3.9, 4.6, 14); lamp(0xbfe2ff, 17, 0, 3.9, -6.4, 14); lamp(WARM, 9, -6.4, 2.8, 8.6, 7); const glow = lamp(CYAN, 3, T.x, 2.3, T.z, 6);
   const key = new THREE.SpotLight(0xe8f4ff, 85, 26, 0.95, 0.7, 1.7); key.position.set(3.5, 4.6, 7.5); key.target.position.set(-0.5, 0, -1.5); key.castShadow = true; key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0004; key.shadow.normalBias = 0.03; key.shadow.camera.near = 0.5; key.shadow.camera.far = 24; key.userData.power = 85; group.add(key, key.target); lamps.push(key);
@@ -172,7 +181,7 @@ export function makeBridge() {
   const space = makeSpace(); group.add(space.group);
 
   return {
-    group, solid, seats, state: S, captain, helm, spare, sofa, floorY, door, space,
+    group, solid, seats, regions: [{ name: 'Bridge', x0: -X, x1: X, z0: F, z1: B, h: H }, { name: '', x0: -1.6, x1: 1.6, z0: B - 1.2, z1: B + 1.9, h: 2.7 }], key, get level() { return level; }, state: S, captain, helm, spare, sofa, floorY, door, space,
     places: [ // where the crew likes to stand, and which way they look there
       { name: 'window', x: 0.0, z: -9.3, face: 0 }, { name: 'window', x: -5.6, z: -9.1, face: 0.2 }, { name: 'window', x: 5.6, z: -9.1, face: -0.2 },
       { name: 'coffee', x: 6.8, z: 9.25, face: Math.PI }, { name: 'holo', x: 1.6, z: -3.0, face: 1.35 }, { name: 'holo', x: -1.6, z: -3.0, face: -1.35 },
@@ -180,13 +189,13 @@ export function makeBridge() {
     ],
     refresh() { for (const s of screens) s.next = 0; },
     /** level: 1 = day light, about 0.45 at night. */
-    light(level) { for (const l of lamps) l.intensity = l.userData.power * (l === glow ? 1 : level); },
+    light(v) { level = v; for (const l of lamps) l.intensity = l.userData.power * (l === glow ? 1 : level); },
     update(t, dt, near) {
       const busy = Object.keys(S.live).length > 0, sp = busy ? 2.2 : 1;
       rings[0].rotation.set(t * 0.5 * sp, t * 0.3, 0); rings[1].rotation.set(0.6, t * 0.8 * sp, t * 0.4); rings[2].rotation.set(t * -0.9 * sp, 0.4, t * 0.6);
       for (const e of electrons) { const a = t * 3.2 * sp + e.userData.a; e.position.set(Math.cos(a) * 0.26, Math.sin(a) * 0.26, 0).applyEuler(new THREE.Euler(e.userData.tip, e.userData.tip * 2, 0)); }
       holo.position.y = 1.62 + Math.sin(t * 0.9) * 0.03; coreMat.color.setHex(busy ? 0xffe0a0 : 0xffb86a);
-      const open = near ? 1 : 0; for (const d of door) d.position.x += (d.userData.side * (0.8 + open * 0.12) - d.position.x) * Math.min(1, dt * 5); // it gives a little, but the app deck isn't there yet
+      const open = near ? 1 : 0; for (const d of door) d.position.x += (d.userData.side * (0.8 + open * 1.5) - d.position.x) * Math.min(1, dt * 6);
       for (const s of screens) if (t >= s.next) { s.next = t + s.every; s.draw(s.g, s.c, t); s.tex.needsUpdate = true; }
       space.update(t);
     },

@@ -23,6 +23,7 @@ import { setSeer } from './tools/index.js';
 import { initApps } from './tools/apps.js';
 import { initBrowserRoutines } from './tools/browser-routines.js';
 import { initPc, readings } from './tools/pc.js';
+import { initShipApps, shipApps, shipRunning, shipOpen } from './tools/ship-apps.js';
 import { startWallpaper } from './tools/wallpaper.js';
 import { startWakeWord } from './tools/wake.js';
 import { initRobot, robotThere } from './tools/robot.js';
@@ -61,6 +62,7 @@ initMusic(DATA);
 initApps(DATA);
 initBrowserRoutines(DATA);
 initPc(DATA);
+initShipApps(DATA);
 initActions(DATA);
 initGuests(DATA);
 initMemory(DATA, cfg.timezone);
@@ -530,6 +532,15 @@ async function route(req, res) {
   if (method === 'GET' && pathname === '/api/thoughts') { // the agents' latest thoughts, newest first
     const all = store.listAgents().flatMap((a) => (store.getAgent(a.id)?.thoughts || []).map((t) => ({ ...t, agentId: a.id, name: a.name, icon: a.icon })));
     return sendJson(res, 200, { thoughts: all.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 15) });
+  }
+  // the ship's app deck: the desktop's shortcuts, which of them are open, and opening one
+  if (method === 'GET' && pathname === '/api/ship/apps') return sendJson(res, 200, { apps: await shipApps() });
+  if (method === 'GET' && pathname === '/api/ship/running') return sendJson(res, 200, { ids: await shipRunning().catch(() => []) });
+  if (method === 'POST' && pathname === '/api/ship/open') {
+    // JSON only: another website can't send that here without asking first, so it can't open anything
+    if (!/^application\/json/i.test(req.headers['content-type'] || '')) return sendJson(res, 415, { error: 'JSON only' });
+    const { id } = await readBody(req);
+    try { return sendJson(res, 200, await shipOpen(String(id || ''))); } catch (e) { return sendJson(res, 422, { error: e.message }); }
   }
   // the ship's screen with the PC's readings
   if (method === 'GET' && pathname === '/api/ship') {

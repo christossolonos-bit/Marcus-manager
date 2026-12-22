@@ -129,7 +129,8 @@ Press **Ship** on the desktop theme (or open http://localhost:8790/ship/) and yo
 - **Permission cards** show in the ship: say yes or no, or press Y or N.
 - **Sit:** walk to a chair or the sofa and press E.
 - **Load:** about 13% more on an RTX 3060 Ti at 1920×1200 and 60 frames a second. Behind another window it slows down, and after a minute there it pauses until you come back.
-- The app deck (doors to your apps), the Discord room and the rest of the crew come later.
+- **App deck:** through the door at the back of the bridge is a corridor with a room for each group on your desktop (Games, Create, Files and so on), and a place in it for every shortcut. Walk up to one and press E: the real app opens in front of the ship, and when you close it you're back on board. A green light means its window is open, and E then brings that window to the front. The rooms come from your desktop, so a new shortcut gets a place the next time you board (or the time after). Opening a game pauses the ship after a few seconds.
+- The Discord room and the rest of the crew come later.
 
 The bridge is made in code (`public/ship/bridge.js`). The 3D engine is [Three.js](https://threejs.org) (MIT). The characters are by [Quaternius](https://quaternius.com) (CC0): Astronaut, Business Man and Punk, from poly.pizza.
 
