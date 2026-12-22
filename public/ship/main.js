@@ -50,7 +50,7 @@ const talk = makeTalk({
 let lastMic = null;
 
 // ---------- walking and looking ----------
-const keys = new Set(); let yaw = 0, pitch = -0.12, first = false, dist = 3.1, locked = false, drag = false, sitting = null, spot = null;
+const keys = new Set(); let yaw = 0, pitch = -0.12, first = false, dist = 3.1, locked = false, drag = false, sitting = null, spot = null, swing = null, backing = false, moused = 0;
 const typing = () => !$('type').hidden;
 function openType() { if (!boarded) return; const l = nearest(3); if (l && l.who.id !== talk.current) talk.pick(l.who.id); $('typeTo').textContent = `To ${talk.nameOf(talk.current)}`; $('type').hidden = false; $('line').value = ''; keys.clear(); $('line').focus(); }
 function closeType() { $('type').hidden = true; canvas.focus(); }
@@ -63,7 +63,7 @@ addEventListener('keydown', (e) => {
 addEventListener('keyup', (e) => keys.delete(e.code)); addEventListener('blur', () => keys.clear());
 canvas.addEventListener('mousedown', () => { if (!boarded) return; drag = true; if (!locked) lock(); }); addEventListener('mouseup', () => { drag = false; });
 document.addEventListener('pointerlockchange', () => { locked = document.pointerLockElement === canvas; });
-addEventListener('mousemove', (e) => { if (!boarded || typing() || !(locked || drag)) return; const mx = Math.max(-120, Math.min(120, e.movementX)), my = Math.max(-120, Math.min(120, e.movementY)); yaw -= mx * 0.0024; pitch = Math.max(-1.1, Math.min(0.85, pitch - my * 0.0021)); });
+addEventListener('mousemove', (e) => { if (!boarded || typing() || !(locked || drag)) return; const mx = Math.max(-120, Math.min(120, e.movementX)), my = Math.max(-120, Math.min(120, e.movementY)); moused = performance.now(); if (mx && swing != null) { if (backing) swing -= mx * 0.0024; else swing = null; } yaw -= mx * 0.0024; pitch = Math.max(-1.1, Math.min(0.85, pitch - my * 0.0021)); });
 addEventListener('wheel', (e) => { if (boarded && !typing()) { dist = Math.max(1.4, Math.min(5.5, dist + Math.sign(e.deltaY) * 0.3)); } }, { passive: true });
 function lock() { try { canvas.requestPointerLock()?.catch?.(() => {}); } catch { /* looking still works by dragging */ } }
 function full() { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {}); }
@@ -97,7 +97,18 @@ function steer(dt) {
   if (keys.has('ArrowLeft')) yaw += dt * 2.1; if (keys.has('ArrowRight')) yaw -= dt * 2.1;
   const f = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0), r = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
   if ((f || r) && sitting) { hero.stand(); sitting = null; }
-  const run = keys.has('ShiftLeft') || keys.has('ShiftRight'); hero.move = f || r ? { face: yaw + Math.atan2(-r, f), speed: run ? 4.6 : 2.0 } : null; hero.viewFace = yaw;
+  const speed = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 4.6 : 2.0; hero.viewFace = yaw;
+  if (first) { hero.move = f || r ? { face: yaw + Math.atan2(-r, f), speed } : null; swing = null; } else {
+    // the camera stays behind him: A and D steer, and S turns him round (the camera comes round with him)
+    const turn = -r * dt * (f > 0 ? 1.5 : 2.1);
+    if (f < 0) { if (!backing) swing = yaw + Math.PI; else if (swing == null) swing = hero.move?.face ?? yaw; swing += turn; } else if (f || r) swing = null;
+    backing = f < 0;
+    if (swing != null) { yaw = turnTo(yaw, swing, dt * 4.5); if (!backing && Math.abs(Math.sin((yaw - swing) / 2)) < 0.01) swing = null; } else yaw += turn;
+    hero.move = f || r ? { face: (backing ? swing : yaw) - r * (f > 0 ? 0.3 : 0.5), speed } : null;
+    if (hero.move && performance.now() - moused > 1500) pitch += (-0.12 - pitch) * Math.min(1, dt * 1.2); // back to eye level after looking up or down
+  }
+  // standing still, his head turns to what you look at
+  hero.lookAt = hero.move ? null : { x: hero.pos.x - Math.sin(yaw) * 5, y: hero.pos.y + pitch * 4, z: hero.pos.z - Math.cos(yaw) * 5 };
   if (first && !f && !r && !sitting) hero.face = turnTo(hero.face, yaw, dt * 8);
 }
 function roomFor(x, y, z) { // is this spot inside a room, with a little space to its walls?
@@ -110,7 +121,7 @@ function look(dt) {
   dir.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)); side.set(Math.cos(yaw), 0, -Math.sin(yaw));
   hero.bones.Head.getWorldPosition(tmp); const headY = hero.pos.y + (sitting ? tmp.y - hero.pos.y : hero.height - 0.16);
   hero.root.visible = !first; if (first) { eye.set(tmp.x, headY + 0.06, tmp.z).addScaledVector(dir, 0.12); camera.position.copy(eye); } else {
-    aim.set(hero.pos.x, headY - 0.02, hero.pos.z).addScaledVector(side, 0.42); let want = dist; // the camera stays inside the room
+    aim.set(hero.pos.x, headY + 0.12, hero.pos.z).addScaledVector(side, 0.55); let want = dist; // the camera stays inside the room
     for (let d = 0.3; d <= dist; d += 0.15) { if (!roomFor(aim.x - dir.x * d, aim.y - dir.y * d, aim.z - dir.z * d)) { want = d - 0.15; break; } }
     want = Math.max(0.35, want); camD = want < camD ? want : camD + (want - camD) * Math.min(1, dt * 5); camera.position.copy(aim).addScaledVector(dir, -camD); hero.root.visible = camD > 0.7;
   }

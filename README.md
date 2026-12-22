@@ -124,7 +124,7 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 
 Press **Ship** on the desktop theme (or open http://localhost:8790/ship/) and you're standing on the bridge of your own spaceship, as your own avatar. The main assistant and Luna live there: they look out of the window, get coffee, sit at their stations, rest on the sofa and chat with each other. When one of them is really working on something, they go to their station and the screens show what they're doing.
 
-- **Move:** WASD or the arrows, Shift to run, the mouse to look, the wheel to zoom, V for first person, F for full screen, Esc to free the mouse.
+- **Move:** W walks, A and D steer, S turns you round, and the camera stays behind you so you see where you're going. Shift to run, the mouse to look, the wheel to zoom, V for first person, F for full screen, Esc to free the mouse.
 - **Talk:** board with the microphone (or press M), then say a name, such as "Luna, what's the weather?" They come to where you are and answer from there in their own voice. Say goodbye and they go back to their own things, and the microphone goes off. Without a microphone, press T and type, or walk up to someone and press E. Agents who aren't aboard yet answer too, without a body.
 - **Permission cards** show in the ship: say yes or no, or press Y or N.
 - **Sit:** walk to a chair or the sofa and press E.
