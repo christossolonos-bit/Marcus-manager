@@ -9,7 +9,6 @@
 #   {"id":4,"op":"fill","n":7,"text":"hello"}                 put text in box 7 of the last list
 #   {"id":7,"op":"apps"}                                   the names in the Start menu
 #   {"id":6,"op":"close","hwnd":123}                        ask that window to close (the app may ask to save first)
-#   {"id":8,"op":"show","hwnd":123}                         bring that window to the front
 #   {"id":5,"op":"open","target":"Discord"}                   start a program, file, link or Start-menu app
 # Every answer: {"id":..,"ok":true,...} or {"id":..,"ok":false,"error":"..."}.
 $ErrorActionPreference = 'Stop'
@@ -161,23 +160,6 @@ function Close-Window($hwnd) { # the same as its own X: an app with unsaved work
   $p.Close(); 'closed'
 }
 
-# Brings a window to the front with window commands only (no mouse or keyboard). Windows may refuse to change the front
-# window for a helper in the background; folding it away and back always works, so that is the second try.
-Use-NativeCalls -Name 'front' -Namespace 'Front' -Class 'Win' -Members '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
-function Show-Window($hwnd) {
-  $h = [IntPtr][long]$hwnd; $e = $AE::FromHandle($h); $p = $null
-  if ([Front.Win]::GetForegroundWindow() -eq $h) { return 'in front' }
-  $can = $e.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$p)
-  if ($can -and $p.Current.WindowVisualState -eq 'Minimized') { $p.SetWindowVisualState('Normal'); Start-Sleep -Milliseconds 250 }
-  try { $e.SetFocus() } catch { }
-  Start-Sleep -Milliseconds 200
-  if ([Front.Win]::GetForegroundWindow() -eq $h) { return 'in front' }
-  if ($can -and $p.Current.CanMinimize) {
-    $was = $p.Current.WindowVisualState; $p.SetWindowVisualState('Minimized'); Start-Sleep -Milliseconds 200; $p.SetWindowVisualState($was); Start-Sleep -Milliseconds 300
-  }
-  $(if ([Front.Win]::GetForegroundWindow() -eq $h) { 'in front' } else { 'behind' })
-}
-
 function Start-Target($target) {
   $t = [string]$target
   if ($t -match '^[a-z][a-z0-9+.-]*:' -or (Test-Path -LiteralPath $t)) { Start-Process $t; return $t }
@@ -203,7 +185,6 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       'press' { Out-Line @{ id = $id; ok = $true; how = (Invoke-Press ([int]$m.n)) } }
       'fill' { Out-Line @{ id = $id; ok = $true; how = (Set-Fill ([int]$m.n) $m.text) } }
       'apps' { Out-Line @{ id = $id; ok = $true; names = @(Get-StartApps | ForEach-Object { [string]$_.Name }) } }
-      'show' { Out-Line @{ id = $id; ok = $true; how = (Show-Window $m.hwnd) } }
       'close' { Out-Line @{ id = $id; ok = $true; how = (Close-Window $m.hwnd) } }
       'open' { Out-Line @{ id = $id; ok = $true; opened = (Start-Target $m.target) } }
       default { throw "unknown op $($m.op)" }

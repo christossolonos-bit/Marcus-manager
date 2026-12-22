@@ -297,7 +297,7 @@ const pcMic = (() => {
     return heard.filter((w) => said.has(w)).length / heard.length >= 0.6;
   }
   async function heard(ev) {
-    if (voice.mode !== 'handsfree' || !st.on || st.by === 'robot' || st.by === 'ship') return; // the robot and the ship pass on what they hear themselves
+    if (voice.mode !== 'handsfree' || !st.on || st.by === 'robot') return; // the robot passes on what he hears himself
     if (echo(ev.text)) return;
     // one open page handles each sentence
     const r = await fetch('/api/mic/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: ev.id }) }).catch(() => null);

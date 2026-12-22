@@ -20,21 +20,17 @@ import * as rt from './routines.js';
 import { initTeam, status as teamStatus } from './team.js';
 import { initBrowser, browserAvailable, showWindow, withBrowser, liveFrame, holdBrowser, releaseBrowser, holdState, onHoldChange, remote, getSpeed, setSpeed, refreshYoutubeSignIn } from './tools/browser.js';
 import { setSeer } from './tools/index.js';
+import { initSignins, listSignins, saveSignin, deleteSignin } from './tools/signins.js';
 import { initApps } from './tools/apps.js';
 import { initBrowserRoutines } from './tools/browser-routines.js';
 import { initPc, readings } from './tools/pc.js';
-import { initShipApps, shipApps, shipRunning, shipOpen, shipView } from './tools/ship-apps.js';
-import { shipFolder, shipText, shipFile, shipFileOpen } from './tools/ship-files.js';
-import { initSignins, listSignins, saveSignin, deleteSignin } from './tools/signins.js';
-import { initShipWeb, shipWebOpen, shipWebClose, shipWebPicture, shipWebInput, shipWebDo, stopShipWeb } from './tools/ship-web.js';
-import { shipJoin, shipLeave, shipFace } from './tools/ship-discord.js';
 import { startWallpaper } from './tools/wallpaper.js';
 import { startWakeWord } from './tools/wake.js';
 import { initRobot, robotThere } from './tools/robot.js';
 import { initMic, micState, setMic, pauseMic } from './tools/mic.js';
 import { initActions } from './actions.js';
 import { initMemory, warmUp } from './memory.js';
-import { initDiscord, discordEnabled, discordStatus, dmOwner, initGuests, voiceMap, setVoiceMapHook, setSpeakingHook } from './discord.js';
+import { initDiscord, discordEnabled, discordStatus, dmOwner, initGuests } from './discord.js';
 import { initDiscordVoice, voiceStatus } from './discordVoice.js';
 import { initMusic } from './music.js';
 import { fishOpusStream, progressClip, PROGRESS, initVoiceCache } from './voice.js';
@@ -63,12 +59,10 @@ store.initAgents(DATA, cfg.name);
 initBrain(cfg, ROOT);
 initBrowser(DATA);
 initMusic(DATA);
+initSignins(DATA);
 initApps(DATA);
 initBrowserRoutines(DATA);
 initPc(DATA);
-initShipApps(DATA);
-initSignins(DATA);
-initShipWeb(DATA, (s) => { const line = `data: ${JSON.stringify({ type: 'ship-web', win: s })}\n\n`; for (const c of shipClients) c.write(line); });
 initActions(DATA);
 initGuests(DATA);
 initMemory(DATA, cfg.timezone);
@@ -83,9 +77,7 @@ const clients = new Set();
 // The desktop theme's widgets listen too, but they don't count as an open page: with only them connected,
 // reminders still go to Discord and nothing is spoken for them.
 const themeClients = new Set();
-// The ship (public/ship): a window of its own, also not counted as an open page. It has the microphone while it wants it.
-const shipClients = new Set();
-function broadcast(obj) { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const set of [clients, themeClients, shipClients]) for (const c of set) c.write(line); }
+function broadcast(obj) { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const c of clients) c.write(line); for (const c of themeClients) c.write(line); }
 onHoldChange((h) => broadcast({ type: 'browser-hold', ...h }));
 // the PC microphone (hands-free): what it hears goes to the open pages; the first page to claim a sentence handles it
 initMic(broadcast);
@@ -103,8 +95,8 @@ function pagesChanged() {
   // no page open for half a minute: stop listening (the page turns it back on when it opens with hands-free on)
   clearTimeout(micIdle);
   // (the robot's microphone needs the desktop theme instead of a page)
-  const nobody = () => !({ robot: themeClients, ship: shipClients }[micState().by] || clients).size;
-  if (micState().on && nobody()) micIdle = setTimeout(() => { if (nobody()) setMic(false, micState().by); }, micState().by === 'ship' ? 4000 : 30_000);
+  const nobody = () => !(micState().by === 'robot' ? themeClients : clients).size;
+  if (micState().on && nobody()) micIdle = setTimeout(() => { if (nobody()) setMic(false); }, 30_000);
 }
 // who is working and who is waiting for a turn (3 at a time), for the sidebar
 initTeam((st) => broadcast({ type: 'team', ...st }));
@@ -132,7 +124,7 @@ rem.initReminders(DATA, cfg.timezone, (r, { repeat, late }) => {
 // ---------- helpers ----------
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
-  '.webmanifest': 'application/manifest+json', '.json': 'application/json', '.glb': 'model/gltf-binary' };
+  '.webmanifest': 'application/manifest+json', '.json': 'application/json' };
 
 function sendJson(res, code, obj) {
   res.writeHead(code, { 'Content-Type': 'application/json' });
@@ -154,19 +146,11 @@ function readBody(req, limit = 12 * 1024 * 1024) {
   });
 }
 
-const THREE_DIR = path.join(ROOT, 'node_modules', 'three');
 function serveStatic(req, res) {
   const url = new URL(req.url, 'http://x');
   let file = path.normalize(path.join(PUBLIC, decodeURIComponent(url.pathname)));
   if (!file.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
   if (url.pathname === '/') file = path.join(PUBLIC, 'index.html');
-  if (url.pathname === '/ship') { res.writeHead(302, { Location: '/ship/' }); return res.end(); }
-  if (url.pathname === '/ship/') file = path.join(PUBLIC, 'ship', 'index.html');
-  // the 3D engine, straight from node_modules (only its built files)
-  if (url.pathname.startsWith('/vendor/three/')) {
-    file = path.normalize(path.join(THREE_DIR, decodeURIComponent(url.pathname.slice('/vendor/three/'.length))));
-    if (!['build', path.join('examples', 'jsm')].some((d) => file.startsWith(path.join(THREE_DIR, d) + path.sep))) { res.writeHead(403); return res.end(); }
-  }
   fs.readFile(file, (err, buf) => {
     if (err) { res.writeHead(404); return res.end('Not found'); }
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
@@ -288,10 +272,6 @@ if (WATCH_MIN > 0) {
   setTimeout(tick, 20000); setInterval(tick, WATCH_MIN * 60000);
 }
 
-const toShip = (obj) => { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const c of shipClients) c.write(line); };
-process.on('exit', stopShipWeb);
-let mapSoon = null; setVoiceMapHook(() => { if (shipClients.size) mapSoon ||= setTimeout(() => { mapSoon = null; toShip({ type: 'discord' }); }, 250); });
-setSpeakingHook((user, on) => toShip({ type: 'discord-speaking', user, on }));
 onThought((t) => broadcast({ type: 'thought', ...t }));
 onLive((l) => broadcast({ type: 'live', ...l }));
 
@@ -471,12 +451,9 @@ async function route(req, res) {
   if (method === 'POST' && pathname === '/api/mic') {
     const b = await readBody(req);
     if (b.pause !== undefined) { pauseMic(!!b.pause); return sendJson(res, 200, micState()); }
-    // the robot in the desktop theme or the ship turned it on: a page's own "off" doesn't stop it
-    const who = ['robot', 'ship'].includes(b.by) ? b.by : 'page', now = micState();
-    if (!b.on && who !== now.by && ['robot', 'ship'].includes(now.by)) return sendJson(res, 200, now);
-    // a page that keeps listening doesn't take it from the ship either
-    if (b.on && who === 'page' && now.on && now.by === 'ship') return sendJson(res, 200, now);
-    return sendJson(res, 200, setMic(!!b.on, who));
+    // the robot in the desktop theme turned it on: a page's own "off" doesn't stop it
+    if (!b.on && b.by !== 'robot' && micState().by === 'robot') return sendJson(res, 200, micState());
+    return sendJson(res, 200, setMic(!!b.on, b.by === 'robot' ? 'robot' : 'page'));
   }
   if (method === 'POST' && pathname === '/api/robot/there') { robotThere((await readBody(req)).id); return sendJson(res, 200, { ok: true }); }
   // The robot heard a sentence: who is it for? (a yes/no for a card, another agent by name, a goodbye, or the agent he is with)
@@ -508,6 +485,17 @@ async function route(req, res) {
   if (method === 'POST' && pathname === '/api/browser/remote') {
     const b = await readBody(req);
     try { return sendJson(res, 200, await remote(String(b.action || ''), b)); } catch (e) { return sendJson(res, 409, { error: e.message }); }
+  }
+  // Chris's saved sign-ins. Only this app's own page on this PC may ask, and a password never comes back out.
+  if (pathname === '/api/signins' || pathname.startsWith('/api/signins/')) {
+    const site = req.headers['sec-fetch-site'];
+    if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '') || (site && site !== 'same-origin') || (method !== 'GET' && !/^application\/json/i.test(req.headers['content-type'] || ''))) return sendJson(res, 403, { error: 'Only the page on this PC can use this' });
+    try {
+      if (method === 'GET' && pathname === '/api/signins') return sendJson(res, 200, { signins: listSignins() });
+      if (method === 'POST' && pathname === '/api/signins') return sendJson(res, 200, await saveSignin(await readBody(req, 20_000)));
+      const m = /^\/api\/signins\/([a-f0-9-]{36})\/delete$/.exec(pathname); if (method === 'POST' && m) { deleteSignin(m[1]); return sendJson(res, 200, { ok: true }); }
+      return sendJson(res, 404, { error: 'Not found' });
+    } catch (e) { return sendJson(res, 422, { error: e instanceof SyntaxError ? 'That could not be read' : e.message }); }
   }
   if (method === 'POST' && pathname === '/api/settings') {
     const b = await readBody(req);
@@ -543,61 +531,6 @@ async function route(req, res) {
     const all = store.listAgents().flatMap((a) => (store.getAgent(a.id)?.thoughts || []).map((t) => ({ ...t, agentId: a.id, name: a.name, icon: a.icon })));
     return sendJson(res, 200, { thoughts: all.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 15) });
   }
-  // the ship's app deck: the desktop's shortcuts, which of them are open, and opening one
-  if (method === 'GET' && pathname === '/api/ship/apps') return sendJson(res, 200, { apps: await shipApps() });
-  if (method === 'GET' && pathname === '/api/ship/running') return sendJson(res, 200, { ids: await shipRunning().catch(() => []) });
-  if (method === 'POST' && pathname === '/api/ship/open') {
-    // JSON only: another website can't send that here without asking first, so it can't open anything
-    if (!/^application\/json/i.test(req.headers['content-type'] || '')) return sendJson(res, 415, { error: 'JSON only' });
-    const { id } = await readBody(req);
-    try { return sendJson(res, 200, await shipOpen(String(id || ''))); } catch (e) { return sendJson(res, 422, { error: e.message }); }
-  }
-  // Chris's saved sign-ins. Only this app's own page on this PC may ask, and a password never comes back out.
-  if (pathname === '/api/signins' || pathname.startsWith('/api/signins/')) {
-    const site = req.headers['sec-fetch-site'];
-    if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '') || (site && site !== 'same-origin') || (method !== 'GET' && !/^application\/json/i.test(req.headers['content-type'] || ''))) return sendJson(res, 403, { error: 'Only the page on this PC can use this' });
-    try {
-      if (method === 'GET' && pathname === '/api/signins') return sendJson(res, 200, { signins: listSignins() });
-      if (method === 'POST' && pathname === '/api/signins') return sendJson(res, 200, await saveSignin(await readBody(req, 20_000)));
-      const m = /^\/api\/signins\/([a-f0-9-]{36})\/delete$/.exec(pathname); if (method === 'POST' && m) { deleteSignin(m[1]); return sendJson(res, 200, { ok: true }); }
-      return sendJson(res, 404, { error: 'Not found' });
-    } catch (e) { return sendJson(res, 422, { error: e instanceof SyntaxError ? 'That could not be read' : e.message }); }
-  }
-  // the ship's floating windows: folders, files and web pages. Only the ship's own page may ask, from this PC.
-  if (/^\/api\/ship\/(view|folder|file|text|web)\b/.test(pathname)) {
-    const site = req.headers['sec-fetch-site'];
-    if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || '') || (site && site !== 'same-origin') || (method === 'POST' && !/^application\/json/i.test(req.headers['content-type'] || ''))) return sendJson(res, 403, { error: 'Only the ship can use this' });
-    const q = new URL(req.url, 'http://x').searchParams, web = /^\/api\/ship\/web\/([a-f0-9-]{36})(?:\/(picture|input|do|close))?$/.exec(pathname);
-    try {
-      if (method === 'GET' && pathname === '/api/ship/view') return sendJson(res, 200, await shipView(String(q.get('id'))));
-      if (method === 'GET' && pathname === '/api/ship/folder') return sendJson(res, 200, await shipFolder(q.get('path')));
-      if (method === 'GET' && pathname === '/api/ship/text') return sendJson(res, 200, await shipText(q.get('path')));
-      if (method === 'GET' && pathname === '/api/ship/file') return await shipFile(req, res, q.get('path'));
-      if (method === 'POST' && pathname === '/api/ship/file/open') return sendJson(res, 200, await shipFileOpen((await readBody(req)).path));
-      if (method === 'POST' && pathname === '/api/ship/web') return sendJson(res, 200, await shipWebOpen(await readBody(req)));
-      if (method === 'GET' && web?.[2] === 'picture') return shipWebPicture(web[1], res);
-      if (method === 'POST' && web?.[2] === 'input') return sendJson(res, 200, await shipWebInput(web[1], (await readBody(req)).events));
-      if (method === 'POST' && web?.[2] === 'do') return sendJson(res, 200, await shipWebDo(web[1], await readBody(req)));
-      if (method === 'POST' && web?.[2] === 'close') { await shipWebClose(web[1]); return sendJson(res, 200, { ok: true }); }
-      return sendJson(res, 404, { error: 'Not found' });
-    } catch (e) { return res.headersSent ? res.destroy() : sendJson(res, 422, { error: e.code === 'ENOENT' ? 'it is not there any more' : e.message }); }
-  }
-  // the ship's Discord room
-  if (method === 'GET' && pathname === '/api/ship/discord') return sendJson(res, 200, { ...voiceMap(), agent: (store.findAgent(process.env.DISCORD_AGENT || 'luna') || store.getAgent('main'))?.id });
-  if (method === 'POST' && (pathname === '/api/ship/discord/join' || pathname === '/api/ship/discord/leave')) {
-    if (!/^application\/json/i.test(req.headers['content-type'] || '')) return sendJson(res, 415, { error: 'JSON only' }); // as above
-    const { channel } = await readBody(req);
-    try { return sendJson(res, 200, await (pathname.endsWith('join') ? shipJoin(String(channel || '')) : shipLeave())); } catch (e) { return sendJson(res, 422, { error: e.message }); }
-  }
-  const face = method === 'GET' && /^\/api\/ship\/face\/(\d+)$/.exec(pathname);
-  if (face) { const p = await shipFace(face[1]).catch(() => null); if (!p) return sendJson(res, 404, { error: 'No picture' }); res.writeHead(200, { 'Content-Type': p.type, 'Cache-Control': 'private, max-age=600' }); return res.end(p.body); }
-  // the ship's screen with the PC's readings
-  if (method === 'GET' && pathname === '/api/ship') {
-    const r = await readings('gpu,cpu,memory,disks').catch(() => ({})), g = r.gpu?.[0] || {};
-    const pc = [['Processor', r.cpu?.loadPct, '%'], ['Graphics card', g.loadPct, '%', g.tempC != null ? `${g.tempC}°C · ` : ''], ['Memory', r.memory?.usedPct, '% used'], ...(r.drives || []).slice(0, 2).map((d) => [`Drive ${d.drive}`, d.freePct != null ? 100 - d.freePct : null, `% used · ${d.freeGB} GB free`])]
-      .filter((x) => x[1] != null).map(([name, pct, unit, before = '']) => ({ name, pct, value: `${before}${pct}${unit}` }));
-    return sendJson(res, 200, { pc });
-  }
   if (method === 'GET' && pathname === '/api/config') {
     const t = tiers();
     return sendJson(res, 200, { name: store.getAgent('main')?.name || cfg.name, discord: { ...discordStatus(), calls: voiceStatus().length }, models: { big: t.big.map(shortName), small: t.small.map(shortName), vision: t.vision.map(shortName) }, voice: voiceEnabled(), voices: voiceList().map((v) => v.name), browserSpeed: getSpeed(), browserHold: holdState() });
@@ -618,9 +551,8 @@ async function route(req, res) {
   if (method === 'GET' && pathname === '/api/events') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     res.write(': hello\n\n');
-    const kind = new URL(req.url, 'http://x').searchParams.get('client');
-    const theme = kind === 'theme' || kind === 'ship';
-    const set = kind === 'ship' ? shipClients : theme ? themeClients : clients;
+    const theme = new URL(req.url, 'http://x').searchParams.get('client') === 'theme';
+    const set = theme ? themeClients : clients;
     set.add(res);
     pagesChanged();
     res.write(`data: ${JSON.stringify(micState())}\n\n`);
