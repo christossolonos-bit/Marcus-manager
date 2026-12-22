@@ -1,6 +1,8 @@
 // The people on board: how they walk, sit, look and find their way, and what the agents do when nobody needs them.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone } from 'three/addons/utils/SkeletonUtils.js';
+import { ALONE, JOKES, chatOf, pick, wishes } from './cast.js';
 
 const UP = new THREE.Vector3(0, 1, 0), q1 = new THREE.Quaternion(), q2 = new THREE.Quaternion(), v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), m1 = new THREE.Matrix4();
 const near = (a, b, k) => a + (b - a) * Math.min(1, k);
@@ -57,13 +59,13 @@ export class Floor {
 }
 
 // ---------- a person ----------
-const loader = new GLTFLoader();
+const loader = new GLTFLoader(), files = new Map(); // a character used twice is loaded once
 export class Person {
-  static async load(url, height, floor, bridge) {
-    const gltf = await loader.loadAsync(url); const p = new Person();
-    p.floor = floor; p.bridge = bridge; p.root = new THREE.Group(); p.model = gltf.scene; p.root.add(p.model); p.pos = p.root.position; p.height = height;
-    p.bones = {}; p.model.traverse((o) => { if (o.isBone) p.bones[o.name.replace(/[.\s_]/g, '')] = o; if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; o.material.roughness = 0.82; o.material.metalness = 0.05; } });
-    const box = new THREE.Box3().setFromObject(p.model, true); const k = height / (box.max.y - box.min.y); p.model.scale.setScalar(k); p.model.rotation.y = Math.PI; // the models look the other way
+  static async load(url, height, floor, bridge, paint = null) {
+    if (!files.has(url)) files.set(url, loader.loadAsync(url)); const gltf = await files.get(url), p = new Person();
+    p.floor = floor; p.bridge = bridge; p.root = new THREE.Group(); p.model = clone(gltf.scene); p.tilt = new THREE.Group(); p.tilt.add(p.model); p.root.add(p.tilt); p.pos = p.root.position; p.height = height;
+    p.bones = {}; p.model.traverse((o) => { if (o.isBone) p.bones[o.name.replace(/[.\s_]/g, '')] = o; if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false; if (paint) { o.material = o.material.clone(); if (paint[o.material.name] !== undefined) o.material.color.setHex(paint[o.material.name]); } o.material.roughness = 0.82; o.material.metalness = 0.05; } });
+    p.root.updateMatrixWorld(true); const box = new THREE.Box3().setFromObject(p.model, true); const k = height / (box.max.y - box.min.y); p.model.scale.setScalar(k); p.model.rotation.y = Math.PI; // the models look the other way
     p.root.updateMatrixWorld(true);
     p.hipHeight = p.bones.UpperLegL.getWorldPosition(new THREE.Vector3()).y;
     p.foot = ['L', 'R'].map((s) => ({ foot: p.bones['Foot' + s], shin: p.bones['LowerLeg' + s], rel: p.bones['LowerLeg' + s].matrixWorld.clone().invert().multiply(p.bones['Foot' + s].matrixWorld) }));
@@ -71,10 +73,10 @@ export class Person {
     p.mixer = new THREE.AnimationMixer(p.model); p.acts = {}; for (const c of gltf.animations) p.acts[c.name.split('|').pop()] = p.mixer.clipAction(c);
     p.play('Idle_Neutral', 0); return p;
   }
-  constructor() { this.face = 0; this.speed = 0; this.path = []; this.sit = 0; this.seat = null; this.lookAt = null; this.look = { x: 0, y: 0 }; this.talk = 0; this.once = null; this.t = Math.random() * 50; }
+  constructor() { this.face = 0; this.speed = 0; this.path = []; this.sit = 0; this.lie = 0; this.seat = null; this.lookAt = null; this.look = { x: 0, y: 0 }; this.talk = 0; this.once = null; this.drill = null; this.rest = 0; this.t = Math.random() * 50; }
   play(name, fade = 0.25) { if (this.now === name) return; const a = this.acts[name]; if (!a) return; const old = this.acts[this.now]; this.now = name; a.reset().setEffectiveWeight(1).setEffectiveTimeScale(1).fadeIn(fade).play(); if (old) old.fadeOut(fade); }
   /** One gesture, such as a wave. */
-  gesture(name) { const a = this.acts[name]; if (!a || this.once || this.sit > 0.3) return; this.once = { name, until: this.t + a.getClip().duration * 0.95 }; }
+  gesture(name) { const a = this.acts[name]; if (!a || this.once || this.sit > 0.3 || this.lie) return; this.once = { name, until: this.t + a.getClip().duration * 0.95 }; }
   go(to, run = false) { this.stand(); this.path = this.floor.path(this.pos, to); this.running = run; this.arrived = false; if (!this.path.length) this.arrived = true; }
   halt() { this.path = []; this.arrived = true; }
   sitOn(seat) { if (this.seat === seat) return; this.stand(); seat.by = this; this.seat = seat; this.path = []; this.from = { x: this.pos.x, z: this.pos.z }; }
@@ -94,6 +96,8 @@ export class Person {
       for (const o of others) if (o !== this && !o.seat) { const dx = this.pos.x - o.pos.x, dz = this.pos.z - o.pos.z, d = Math.hypot(dx, dz) || 0.01; if (d < 0.62) { const k = (0.62 - d) * Math.min(1, dt * 8); this.pos.x += dx / d * k; this.pos.z += dz / d * k; } }
       this.floor.push(this.pos, 0.27);
     }
+    // training: one move after another
+    if (this.drill && !this.once && !this.path.length && this.speed < 0.2 && this.t > this.rest) { this.gesture(pick(this.drill)); this.rest = this.t + 1 + Math.random() * 1.6; }
     // which movement to show
     if (this.once && (this.t > this.once.until || this.speed > 0.4 || this.seat)) this.once = null;
     if (this.once) this.play(this.once.name, 0.2); else if (this.speed > 2.4) this.play('Run', 0.2); else if (this.speed > 0.15) this.play('Walk', 0.2); else this.play('Idle_Neutral', 0.3);
@@ -103,10 +107,10 @@ export class Person {
     this.mixer.update(dt);
     for (const c of this.clean) { c.q.copy(c.bone.quaternion); c.p.copy(c.bone.position); }
     // sitting down and standing up
-    this.sit = near(this.sit, this.seat ? 1 : 0, dt * 5.5); if (this.sit < 0.004) this.sit = 0;
+    this.sit = near(this.sit, this.seat && !this.seat.lie ? 1 : 0, dt * 5.5); this.lie = near(this.lie, this.seat?.lie ? 1 : 0, dt * 3.5); if (this.lie < 0.004) this.lie = 0; if (this.sit < 0.004) this.sit = 0;
     if (this.seat) { const s = this.seat; this.pos.x = near(this.pos.x, s.x, dt * 5.5); this.pos.z = near(this.pos.z, s.z, dt * 5.5); this.face = turnTo(this.face, s.face, dt * 7); }
     const ground = this.bridge.floorY(this.pos.x, this.pos.z), seatY = this.seat?.y ?? this.seatY ?? ground; if (this.seat) this.seatY = this.seat.y;
-    this.pos.y = near(this.pos.y, ground, dt * 12); this.model.position.y = this.sit * (seatY - this.hipHeight + 0.07 - this.pos.y); this.root.rotation.y = this.face; this.root.updateMatrixWorld(true);
+    this.pos.y = near(this.pos.y, ground, dt * 12); this.tilt.position.y = this.sit * (seatY - this.hipHeight + 0.07 - this.pos.y) + this.lie * (seatY + 0.1 - this.pos.y); this.tilt.rotation.x = this.lie * Math.PI / 2; this.root.rotation.y = this.face; this.root.updateMatrixWorld(true);
     const right = v1.set(Math.cos(this.face), 0, -Math.sin(this.face)).clone(), b = this.bones;
     if (this.sit) {
       const s = this.sit * this.sit * (3 - 2 * this.sit);
@@ -115,7 +119,7 @@ export class Person {
     }
     // breathing, looking at someone, and the small moves of talking
     this.bend(b.Chest, right, Math.sin(this.t * 1.7) * 0.012 - (this.talk ? Math.max(0, Math.sin(this.t * 2.3)) * 0.03 : 0));
-    let ly = 0, lx = 0; if (this.lookAt) { ly = facing(this.pos, this.lookAt) - this.face; ly = Math.atan2(Math.sin(ly), Math.cos(ly)); if (Math.abs(ly) > 2.0) ly = 0; ly = Math.max(-1.05, Math.min(1.05, ly)); const d = Math.hypot(this.lookAt.x - this.pos.x, this.lookAt.z - this.pos.z); lx = Math.max(-0.5, Math.min(0.5, Math.atan2((this.lookAt.y ?? 0) - this.pos.y, Math.max(0.6, d)))); }
+    let ly = 0, lx = 0; if (this.lookAt && !this.lie) { ly = facing(this.pos, this.lookAt) - this.face; ly = Math.atan2(Math.sin(ly), Math.cos(ly)); if (Math.abs(ly) > 2.0) ly = 0; ly = Math.max(-1.05, Math.min(1.05, ly)); const d = Math.hypot(this.lookAt.x - this.pos.x, this.lookAt.z - this.pos.z); lx = Math.max(-0.5, Math.min(0.5, Math.atan2((this.lookAt.y ?? 0) - this.pos.y, Math.max(0.6, d)))); }
     this.look.y = near(this.look.y, ly, dt * 5); this.look.x = near(this.look.x, lx, dt * 5);
     this.bend(b.Head, UP, this.look.y * 0.7); this.bend(b.Neck, UP, this.look.y * 0.3); this.bend(b.Head, right, this.look.x + (this.talk ? Math.sin(this.t * 7.3) * 0.05 * this.talk + Math.sin(this.t * 3.1) * 0.04 : 0));
     if (this.talk && !this.once && this.speed < 0.2) { const a = this.talk; this.bend(b.UpperArmR, right, (0.35 + Math.sin(this.t * 2.1) * 0.2) * a * (1 - this.sit)); this.bend(b.LowerArmR, right, (0.95 + Math.sin(this.t * 3.4) * 0.3) * a * (1 - this.sit)); this.bend(b.LowerArmL, right, (0.45 + Math.sin(this.t * 2.6 + 1) * 0.25) * a * (1 - this.sit)); }
@@ -125,29 +129,33 @@ export class Person {
 }
 
 // ---------- an agent's own life ----------
-const SMALL = { window: ['Look at that view.', 'Quiet out there.', 'The clouds are moving.'], coffee: ['One more coffee.', 'This machine is older than me.'], holo: ['All steady.', 'Good readings.'], systems: ['Systems look fine.'], crew: ['Everyone is on board.'], sofa: ['Just five minutes.', 'Comfortable, this one.'], station: ['Checking my station.'], deck: ['Everything is where it should be.', 'Chris has a lot of these.', 'Just looking around.'], chat: ['How was your watch?', 'Did you see the planet?', 'All good at your end?', 'Same time tomorrow?'] };
-const pick = (a) => a[Math.random() * a.length | 0];
-
 export class Life {
   /** who: { id, name, icon }; hero(): Chris's person */
-  constructor(who, person, bridge, hero) { Object.assign(this, { who, person, bridge, hero }); this.mode = 'idle'; this.until = 1 + Math.random() * 3; this.t = 0; this.live = null; this.bubble = ''; this.bubbleUntil = 0; }
+  constructor(who, person, bridge, hero) { Object.assign(this, { who, person, bridge, hero }); this.mode = 'idle'; this.until = 1 + Math.random() * 6; this.t = 0; this.live = null; this.bubble = ''; this.bubbleUntil = 0; this.lines = []; this.nextLine = 0; this.helm = bridge.helm[who.id] || null; }
   say(text, secs = 3.5) { this.bubble = text; this.bubbleUntil = this.t + secs; }
+  /** A thought it really had (from the server), shown over its head. */
+  think(text) { this.say(`💭 ${text.length > 120 ? `${text.slice(0, 118).trimEnd()}…` : text}`, 11); }
+  drop() { // lets go of whatever it was doing
+    const p = this.person; if (this.partner) { const m = this.partner; this.partner = null; m.partner = null; m.lines = []; m.until = 0; m.person.talk = 0; m.person.faceTo = null; }
+    this.lines = []; this.then = null; this.act = ''; p.talk = 0; p.typing = false; p.drill = null; p.faceTo = null; p.faceDir = null;
+  }
   /** Chris wants to talk: come to where he is. */
   call() {
-    const p = this.person, h = this.hero(); this.calledAt = this.t; if (this.partner) { this.partner.partner = null; this.partner.until = 0; this.partner = null; }
-    if (this.mode === 'with') { this.leaveAt = null; return; }
-    this.mode = 'with'; this.leaveAt = null; this.spot = null; p.typing = false; p.faceDir = null; const d = Math.hypot(p.pos.x - h.pos.x, p.pos.z - h.pos.z); if (d < 4 && !p.seat) p.gesture('Wave');
+    const p = this.person, h = this.hero(); this.calledAt = this.t; this.leaveAt = null; if (this.mode === 'with') return;
+    this.drop(); this.bubble = ''; this.mode = 'with'; this.spot = null; const d = Math.hypot(p.pos.x - h.pos.x, p.pos.z - h.pos.z); if (d < 4 && !p.seat) p.gesture('Wave');
   }
   /** The talk is over: back to his own things after a while. */
   dismiss(secs = 0, wave = false) { if (this.mode !== 'with') return; this.leaveAt = this.t + secs; this.waveBye = wave; }
   get here() { const p = this.person, h = this.hero(); return Math.hypot(p.pos.x - h.pos.x, p.pos.z - h.pos.z) < 2.6; }
-  spotBy(h, crew) { // about 1.5 m from him, where he can see it, on free floor and not on top of the others
-    const f = h.viewFace ?? h.face; let best = null, bs = 1e9; const mates = crew.filter((c) => c !== this && c.mode === 'with');
-    for (let i = 0; i < 16; i++) { const a = f + (i / 16) * Math.PI * 2, s = { x: h.pos.x - Math.sin(a) * 1.55, z: h.pos.z - Math.cos(a) * 1.55 }; if (h.floor.blocked(s.x, s.z, 0.3) || !h.floor.clear(h.pos, s)) continue; let off = Math.abs(Math.atan2(Math.sin(a - f), Math.cos(a - f))); let c = Math.abs(off - 0.45) * 1.6 + Math.hypot(s.x - this.person.pos.x, s.z - this.person.pos.z) * 0.12; for (const m of mates) if (Math.hypot(m.person.pos.x - s.x, m.person.pos.z - s.z) < 1) c += 5; if (c < bs) { bs = c; best = s; } }
-    return best || { x: h.pos.x, z: h.pos.z + 1.5 };
+  /** A free spot at this distance around a point, the one with the lowest cost. */
+  around(c, dist, cost) { const f = this.person.floor; let best = null, bs = 1e9; for (let i = 0; i < 16; i++) { const a = i / 16 * Math.PI * 2, s = { x: c.x - Math.sin(a) * dist, z: c.z - Math.cos(a) * dist }; if (f.blocked(s.x, s.z, 0.3) || !f.clear(c, s)) continue; const v = cost(a, s); if (v < bs) { bs = v; best = s; } } return best; }
+  spotBy(h, crew) { // about 1.5 m from him, where he can see it, and not on top of the others
+    const f = h.viewFace ?? h.face, mates = crew.filter((c) => c !== this && c.mode === 'with').map((c) => c.spot || c.person.pos);
+    const cost = (a, s) => Math.abs(Math.abs(Math.atan2(Math.sin(a - f), Math.cos(a - f))) - 0.45) * 1.6 + Math.hypot(s.x - this.person.pos.x, s.z - this.person.pos.z) * 0.12 + mates.filter((m) => Math.hypot(m.x - s.x, m.z - s.z) < 0.85).length * 5;
+    return this.around(h.pos, mates.length > 3 ? 2.0 : 1.55, cost) || this.around(h.pos, 2.4, cost) || { x: h.pos.x, z: h.pos.z + 1.2 };
   }
   leave() { this.mode = 'idle'; this.until = 0; this.person.lookAt = null; this.person.faceTo = null; }
-  sitDown(seat, secs, mood) { this.person.go(seat.out); this.mode = 'idle'; this.then = () => { if (!seat.by) this.person.sitOn(seat); this.until = this.t + secs; if (Math.random() < 0.4) this.say(pick(SMALL[mood])); }; this.until = 1e9; }
+  sitDown(seat, secs, mood) { this.act = mood; this.person.go(seat.out); this.then = () => { if (seat.by) { this.until = 0; return; } this.person.sitOn(seat); this.until = this.t + secs; if (Math.random() < 0.45 || mood === 'bed') this.say(pick(ALONE[mood]), mood === 'bed' ? 6 : 3.5); }; this.until = 1e9; }
   update(dt, crew) {
     this.t += dt; const p = this.person, h = this.hero(); if (this.bubble && this.t > this.bubbleUntil) this.bubble = '';
     if (this.mode === 'with') {
@@ -158,24 +166,46 @@ export class Life {
       if (this.leaveAt != null && this.t > this.leaveAt) { if (this.waveBye) { this.waveBye = false; p.gesture('Wave'); this.leaveAt = this.t + 1.6; } else this.leave(); }
       return;
     }
-    // work that didn't come from Chris in here: at his own station
-    if (this.live && !this.partner) { const seat = this.bridge.helm[this.who.id]; if (seat && this.mode !== 'work') { this.mode = 'work'; this.workFrom = this.t; this.then = null; p.lookAt = null; p.faceTo = null; if (p.seat !== seat) p.go(seat.out, true); } if (seat && this.mode === 'work' && p.arrived && !p.seat && (!seat.by || seat.by === p)) p.sitOn(seat); p.typing = true; return; }
-    if (this.mode === 'work') { this.mode = 'idle'; p.typing = false; this.until = this.t + 6; if (!p.seat) this.until = 0; }
+    // work that didn't come from Chris in here: at his own place
+    if (this.live) {
+      const seat = this.helm || (this.helm = { stand: true, x: 0.9 + (this.who.name.length % 3) * 0.5, z: -5.0, face: Math.PI - 0.3, out: { x: 0.9 + (this.who.name.length % 3) * 0.5, z: -5.0 } });
+      if (this.mode !== 'work') { this.drop(); this.mode = 'work'; p.lookAt = null; if (p.seat !== seat) p.go(seat.out, true); }
+      if (p.arrived && !p.seat) { if (seat.stand) { p.faceDir = seat.face; if (this.t > (this.tap || 0)) { this.tap = this.t + 5; p.gesture('Interact'); } } else if (!seat.by || seat.by === p) p.sitOn(seat); } p.typing = true; return;
+    }
+    if (this.mode === 'work') { this.mode = 'idle'; p.typing = false; p.faceDir = null; this.until = this.t + 6; if (!p.seat) this.until = 0; }
     if (this.then && p.arrived) { const f = this.then; this.then = null; f(); }
     // Chris walks by: a look, sometimes a wave
-    const d = Math.hypot(p.pos.x - h.pos.x, p.pos.z - h.pos.z); if (!this.partner) { p.lookAt = d < 3.2 ? h.pos : null; if (d < 2.6 && !(this.t < this.greeted) && !p.path.length) { this.greeted = this.t + 90; p.gesture('Wave'); } }
-    if (this.partner) { p.lookAt = this.partner.person.pos; p.faceTo = p.path.length ? null : this.partner.person.pos; p.talk = Math.sin(this.t * 0.9 + (this.first ? 0 : Math.PI)) > 0.25 && !p.path.length ? 0.6 : 0; }
+    const d = Math.hypot(p.pos.x - h.pos.x, p.pos.z - h.pos.z); if (!this.partner) { p.lookAt = d < 3.2 ? h.pos : null; if (d < 2.6 && !(this.t < this.greeted) && !p.path.length && !this.act) { this.greeted = this.t + 90; p.gesture('Wave'); } }
+    // the lines of a chat or an act, one after another
+    if (this.lines.length && !p.path.length && this.t > this.nextLine) { const [who, text] = this.lines.shift(), secs = 2.2 + text.length * 0.055; who.say(text, secs); this.nextLine = this.t + secs + 0.5; this.speaker = who; }
+    if (this.partner) { p.lookAt = this.partner.person.pos; p.faceTo = p.path.length || p.seat ? null : this.partner.person.pos; }
+    if (this.partner || this.act === 'stage') p.talk = this.bubble && !p.path.length ? 0.8 : 0;
     if (this.t < this.until) return;
-    if (this.partner) { this.partner.partner = null; this.partner.until = 0; this.partner.person.talk = 0; this.partner.person.faceTo = null; this.partner = null; }
-    this.next(crew);
+    this.drop(); this.next(crew);
   }
+  /** What to do next: what fits the hour and what this one likes, as far as there is room for it. */
   next(crew) {
-    const p = this.person, B = this.bridge; p.talk = 0; p.faceTo = null; p.typing = false; const r = Math.random(), own = B.helm[this.who.id];
-    const mate = crew.find((c) => c !== this && c.mode === 'idle' && !c.partner && !c.live && !c.then && !c.person.seat);
-    if (r < 0.26 && mate) { this.partner = mate; mate.partner = this; this.first = true; mate.first = false; const a = facing(mate.person.pos, p.pos), s = { x: mate.person.pos.x - Math.sin(a) * 1.3, z: mate.person.pos.z - Math.cos(a) * 1.3 }; mate.until = 1e9; this.until = 1e9; p.go(s); this.then = () => { this.until = this.t + 14 + Math.random() * 14; this.say(pick(SMALL.chat), 4); }; return; }
-    if (r < 0.5 && own && !own.by) return this.sitDown(own, 25 + Math.random() * 40, 'station');
-    const sofa = B.sofa.find((s) => !s.by); if (r < 0.64 && sofa) return this.sitDown(sofa, 25 + Math.random() * 35, 'sofa');
-    const taken = (s) => crew.some((c) => c !== this && c.place === s); const s = pick(B.places.filter((x) => !taken(x) && x !== this.place)); this.place = s; p.go(s); this.until = 1e9; p.faceDir = null;
-    this.then = () => { p.faceDir = s.face; this.until = this.t + 9 + Math.random() * 18; if (s.name === 'coffee' || s.name === 'systems' || s.name === 'deck') setTimeout(() => p.gesture('Interact'), 900); if (Math.random() < 0.5) this.say(pick(SMALL[s.name])); };
+    const p = this.person, B = this.bridge, Q = B.quarters, id = this.who.id, want = wishes(id, new Date().getHours()), stay = (a, b) => a + Math.random() * b;
+    const mates = crew.filter((c) => c !== this && c.mode === 'idle' && !c.partner && !c.live && !c.then && !c.act && !c.person.path.length && !(c.person.seat && !c.person.seat.soft)), others = crew.filter((c) => c !== this), taken = (s) => others.some((c) => c.place === s), spotsOf = (n) => B.places.filter((x) => x.name === n && !taken(x) && x !== this.place), last = this.did;
+    const free = { chat: mates.length, station: this.helm && !this.helm.stand && !this.helm.by, sofa: B.sofa.some((s) => !s.by), table: Q.tables.some((s) => !s.by), bed: Q.bunks.some((s) => !s.by), gym: !taken(Q.gym), stage: !taken(Q.act) };
+    const list = Object.entries(want).filter(([k, v]) => v > 0 && k !== last && (k in free ? free[k] : spotsOf(k).length)); let r = Math.random() * list.reduce((s, x) => s + x[1], 0), what = list[0]?.[0] || 'window'; for (const [k, v] of list) { r -= v; if (r <= 0) { what = k; break; } }
+    this.did = what; this.place = null; this.until = 1e9;
+    if (what === 'station') return this.sitDown(this.helm, stay(30, 60), 'station');
+    if (what === 'sofa') return this.sitDown(B.sofa.find((s) => !s.by), stay(25, 45), 'sofa');
+    if (what === 'table') { const at = Q.tables.filter((s) => !s.by); return this.sitDown(pick(at), stay(40, 50), 'table'); }
+    if (what === 'bed') { const i = Math.max(0, crew.indexOf(this)), own = Q.bunks[i % Q.bunks.length]; return this.sitDown(own.by ? Q.bunks.find((s) => !s.by) : own, new Date().getHours() >= 23 || new Date().getHours() < 7 ? stay(300, 400) : stay(60, 60), 'bed'); }
+    if (what === 'chat') {
+      const m = pick(mates), s = this.around(m.person.pos, 1.3, (a, q) => Math.hypot(q.x - p.pos.x, q.z - p.pos.z)); if (!s) { this.until = this.t + 1; return; }
+      this.partner = m; m.partner = this; m.until = 1e9; p.go(s); const lines = chatOf(id).map((t, i) => [i % 2 ? m : this, t]);
+      this.then = () => { this.lines = lines; this.nextLine = this.t + 0.4; this.until = this.t + lines.reduce((x, [, t]) => x + 2.7 + t.length * 0.055, 2.5); }; return;
+    }
+    if (what === 'gym') { this.act = 'gym'; this.place = Q.gym; p.go(Q.gym); this.then = () => { p.faceDir = Q.gym.face; p.drill = ['Punch_Left', 'Punch_Right', 'Punch_Left', 'Kick_Right']; p.rest = 0; this.until = this.t + stay(18, 18); if (Math.random() < 0.6) this.say(pick(ALONE.gym)); }; return; }
+    if (what === 'stage') { // a few jokes, and whoever has nothing to do comes to listen
+      this.act = 'stage'; this.place = Q.act; p.go(Q.act); const set = [...JOKES].sort(() => Math.random() - 0.5).slice(0, 3).flat(); const seatsLeft = Q.audience.filter((s) => !taken(s));
+      for (const m of mates.slice(0, 2)) { const s = seatsLeft.shift(); if (!s) break; m.drop(); m.act = 'audience'; m.place = s; m.person.go(s); m.until = 1e9; m.then = () => { m.person.faceDir = s.face; m.until = m.t + 34; if (Math.random() < 0.7) m.say(pick(ALONE.audience)); }; }
+      this.then = () => { p.faceDir = Q.act.face; this.lines = set.map((t) => [this, t]); this.nextLine = this.t + 3; this.until = this.t + 5 + set.reduce((x, t) => x + 2.7 + t.length * 0.055, 0); }; return;
+    }
+    const s = pick(spotsOf(what)); this.place = s; if (!s) { this.until = this.t + 2; return; } p.go(s);
+    this.then = () => { p.faceDir = s.face; this.until = this.t + stay(10, 18); if (['coffee', 'systems', 'deck', 'garden', 'kitchen'].includes(s.name)) p.gesture('Interact'); if (Math.random() < 0.5 && ALONE[s.name]) this.say(pick(ALONE[s.name])); };
   }
 }

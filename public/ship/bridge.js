@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
+import { addQuarters, DECK, STAGE } from './quarters.js';
+
 export const ROOM = { x: 9, front: -11, back: 11, h: 4.8 };
 const CYAN = 0x35d6ff, WARM = 0xffb46b;
 
@@ -80,12 +82,13 @@ export function makeBridge() {
     const len = 2.2;
     for (let i = 0; i < 10; i++) {
       const z = F + 1.1 + i * len;
-      box(0.35, 1.05, len - 0.08, M.dark, s * (X - 0.05), 0.52, z); box(0.2, 2.1, len - 0.08, M.hull, s * (X + 0.02), 2.2, z);
+      const gap = s < 0 && i === 6; // the doorway to the crew deck
+      if (gap) box(0.2, 0.75, len - 0.08, M.hull, s * (X + 0.02), 2.88, z); else { box(0.35, 1.05, len - 0.08, M.dark, s * (X - 0.05), 0.52, z); box(0.2, 2.1, len - 0.08, M.hull, s * (X + 0.02), 2.2, z); }
       box(0.2, 1.75, len - 0.08, M.mid, s * (X - 0.55), 4.0, z, 0, 0, s * 0.72); // the upper wall leans in
-      box(0.5, 0.05, len - 0.3, i % 3 === 1 ? M.warm : M.cool, s * (X - 0.12), 1.12, z);
+      if (!gap) box(0.5, 0.05, len - 0.3, i % 3 === 1 ? M.warm : M.cool, s * (X - 0.12), 1.12, z);
       box(0.36, 3.5, 0.24, M.trim, s * (X - 0.06), 1.75, z - len / 2); box(0.3, 1.9, 0.24, M.trim, s * (X - 0.62), 4.02, z - len / 2, 0, 0, s * 0.72);
     }
-    solid.push({ x: s * 9.05, z: 0, hx: 0.4, hz: 11.5 });
+    if (s > 0) solid.push({ x: 9.05, z: 0, hx: 0.4, hz: 11.5 }); else for (const [a, b] of [[F, DECK.door[0]], [DECK.door[1], B]]) solid.push({ x: -9.05, z: (a + b) / 2, hx: 0.4, hz: (b - a) / 2 });
   }
   box(2 * X - 2, 0.2, B - F, M.dark, 0, H, 0);
   for (let i = 0; i < 6; i++) { const z = F + 2.4 + i * 3.6; box(2 * X - 2.2, 0.34, 0.42, M.trim, 0, H - 0.2, z); for (const s of [-1, 1]) box(2.6, 0.05, 0.2, M.cool, s * 3.6, H - 0.13, z + 1.7); }
@@ -129,7 +132,7 @@ export function makeBridge() {
 
   // ---------- the captain's place ----------
   const D = { x: 0, z: 1.6, r: 2.5, h: 0.24 };
-  function floorY(x, z) { const d = Math.hypot(x - D.x, z - D.z); return d < D.r ? D.h : d < D.r + 0.6 ? D.h * (1 - (d - D.r) / 0.6) : 0; }
+  function floorY(x, z) { const d = Math.hypot(x - D.x, z - D.z); return d < D.r ? D.h : d < D.r + 0.6 ? D.h * (1 - (d - D.r) / 0.6) : Math.hypot(x - STAGE.x, z - STAGE.z) < STAGE.r ? STAGE.h : 0; }
   tube(D.r, D.r + 0.6, D.h, M.mid, D.x, D.h / 2 - 0.001, D.z, 64); put(new THREE.TorusGeometry(D.r + 0.02, 0.02, 8, 90), M.cyan, D.x, D.h + 0.002, D.z, 0, Math.PI / 2);
   const captain = chair(0, 1.8, 0, M.cushion, true);
 
@@ -145,13 +148,13 @@ export function makeBridge() {
   const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.35, 1.3, 40, 1, true), new THREE.MeshBasicMaterial({ color: 0x1899c8, transparent: true, opacity: 0.09, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, depthWrite: false })); beam.position.y = -0.1; holo.add(beam);
 
   // ---------- stations, wall screens, lounge ----------
-  const S = { live: {}, agents: [], pc: [], chat: [] }; // what the screens show (main.js fills it in)
+  const S = { live: {}, agents: [], pc: [], news: [] }; // what the screens show (main.js fills it in)
   const work = (title, id) => (g, c, t) => { // an agent's own screen: what it is really doing
-    base(g, c, title); const l = S.live[id]; g.font = '34px Segoe UI'; g.fillStyle = l ? '#ffd27a' : '#6fe0a4'; g.fillText(l ? String(l.text || 'Working').slice(0, 46) : 'Ready', 40, 146);
+    base(g, c, title); const l = S.live[id]; if (S.agents.length && !S.agents.some((a) => a.id === id)) return note(g, c); g.font = '34px Segoe UI'; g.fillStyle = l ? '#ffd27a' : '#6fe0a4'; g.fillText(l ? String(l.text || 'Working').slice(0, 46) : 'Ready', 40, 146);
     g.strokeStyle = l ? '#ffb050' : '#2fc6ee'; g.lineWidth = 5; g.beginPath(); for (let i = 0; i <= 90; i++) { const x = 40 + i * (c.width - 80) / 90, a = l ? 44 : 14; g.lineTo(x, c.height - 90 + Math.sin(i * 0.5 + t * 4) * a * Math.sin(i * 0.13 + t)); } g.stroke();
   };
   const helm = { main: station(2.7, -7.2, 0, 2.7, work('COMMAND', 'main')), luna: station(-2.7, -7.2, 0, 2.7, work('COMMUNICATIONS', 'luna')) };
-  const spare = [station(7.6, -4.2, -Math.PI / 2, 2.4, (g, c) => { base(g, c, 'MAIL ROOM'); note(g, c); }), station(7.6, -0.4, -Math.PI / 2, 2.4, (g, c) => { base(g, c, 'LABORATORY'); note(g, c); })];
+  helm['mail-pilot'] = station(7.6, -4.2, -Math.PI / 2, 2.4, work('MAIL ROOM', 'mail-pilot')); helm.curio = station(7.6, -0.4, -Math.PI / 2, 2.4, work('LABORATORY', 'curio'));
   const note = (g, c) => { g.font = '34px Segoe UI'; g.fillStyle = '#8fb4c4'; g.fillText('Waiting for crew', 40, 150); };
   const wall = (x, z, ry, draw) => { screen(3.6, 1.7, x, 2.35, z, ry, 0, draw, 2); const s = Math.sign(x); box(0.1, 1.86, 3.76, M.trim, x + s * 0.06, 2.35, z); };
   wall(-8.72, -1.6, Math.PI / 2, (g, c) => { base(g, c, 'CREW'); let y = 150; for (const a of S.agents.slice(0, 6)) { const l = S.live[a.id]; g.font = '600 38px Segoe UI, Segoe UI Emoji'; g.fillStyle = '#eaf9ff'; g.fillText(`${a.icon || ''} ${a.name}`, 44, y); g.font = '30px Segoe UI'; g.fillStyle = l ? '#ffd27a' : '#6fe0a4'; g.fillText(l ? String(l.text || 'Working').slice(0, 28) : 'Ready', 470, y); y += 56; } });
@@ -168,6 +171,8 @@ export function makeBridge() {
   // the coffee corner
   round(2.4, 0.95, 0.7, 0.05, M.dark, 6.4, 0.47, 10.3); round(2.5, 0.06, 0.78, 0.03, M.hull, 6.4, 0.97, 10.28); round(0.5, 0.62, 0.45, 0.05, M.trim, 6.9, 1.3, 10.35); box(0.3, 0.04, 0.02, M.warm, 6.9, 1.42, 10.12); tube(0.05, 0.04, 0.1, M.cool, 6.9, 1.05, 10.16, 16); solid.push({ x: 6.4, z: 10.3, hx: 1.25, hz: 0.42 });
 
+  const regions = [{ name: 'Bridge', x0: -X, x1: X, z0: F, z1: B, h: H }, { name: '', x0: -1.6, x1: 1.6, z0: B - 1.2, z1: B + 1.9, h: 2.7 }], places = [], spots = [];
+  const quarters = addQuarters({ M, box, round, tube, put, screen, base, chair, station, work, solid, seats, regions, places, spots, helm, S, group });
   finish();
 
   // ---------- lights ----------
@@ -181,8 +186,8 @@ export function makeBridge() {
   const space = makeSpace(); group.add(space.group);
 
   return {
-    group, solid, seats, regions: [{ name: 'Bridge', x0: -X, x1: X, z0: F, z1: B, h: H }, { name: '', x0: -1.6, x1: 1.6, z0: B - 1.2, z1: B + 1.9, h: 2.7 }], key, get level() { return level; }, state: S, captain, helm, spare, sofa, floorY, door, space,
-    places: [ // where the crew likes to stand, and which way they look there
+    group, solid, seats, regions, spots, quarters, key, get level() { return level; }, state: S, captain, helm, sofa, floorY, door, space,
+    places: [...places, // where the crew likes to stand, and which way they look there
       { name: 'window', x: 0.0, z: -9.3, face: 0 }, { name: 'window', x: -5.6, z: -9.1, face: 0.2 }, { name: 'window', x: 5.6, z: -9.1, face: -0.2 },
       { name: 'coffee', x: 6.8, z: 9.25, face: Math.PI }, { name: 'holo', x: 1.6, z: -3.0, face: 1.35 }, { name: 'holo', x: -1.6, z: -3.0, face: -1.35 },
       { name: 'systems', x: 7.4, z: 3.6, face: -Math.PI / 2 }, { name: 'crew', x: -7.4, z: -1.6, face: Math.PI / 2 },

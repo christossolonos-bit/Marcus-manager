@@ -3,6 +3,7 @@
 import { handOver, isGoodbye, replyIsGoodbye, approvalWord } from '/voicechat.js';
 
 const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const ALL = /^(?:(?:hey|ok|okay)[\s,]+)?(?:everyone|everybody|all hands|crew|team)\b[\s,]*(?:please\s+)?(?:come|gather|assemble|to me|over here|on deck|to the bridge)\b/i;
 const clean = (t) => t.replace(/```[\s\S]*?```/g, ' ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/^\s*[-*•]\s+/gm, '').replace(/[*_#`>|~•]/g, '').replace(/https?:\/\/\S+/g, 'a link').replace(/[ \t]+/g, ' ');
 
 /**
@@ -30,6 +31,7 @@ export function makeTalk(on) {
   // ---------- one message and its reply ----------
   async function send(text, { heard = false, handover } = {}) {
     text = String(text || '').trim(); if (!text) return;
+    if (ALL.test(text)) { on.gather(); on.note('The crew is on its way.'); return; } // nobody has to think about that
     if (asking) { const w = approvalWord(text); if (w) return answer(w); }
     if (turn && turn.agentId === current && turn.working) {
       if (/^(stop|cancel|stop it|stop that|never ?mind|forget it)[.!]*$/i.test(text)) { stop(); on.note('Stopped.'); return; }
@@ -82,6 +84,7 @@ export function makeTalk(on) {
     const es = new EventSource('/api/events?client=ship');
     es.onmessage = (m) => { let ev; try { ev = JSON.parse(m.data); } catch { return; }
       if (ev.type === 'mic') { mic = ev; on.mic(ev); if (wantMic && ev.available && !ev.on && !ev.error) setMic(true); } else if (ev.type === 'mic-speaking') { if (mic.by === 'ship') on.hearing(ev.on); } else if (ev.type === 'heard') heard(ev);
+      else if (ev.type === 'thought' && ev.text) on.thought(ev);
       else if (ev.type === 'live') on.live(ev.agentId, ev.state === 'ready' ? null : ev); };
   }
   return {

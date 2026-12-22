@@ -9,9 +9,9 @@ import { makeBridge, ROOM } from './bridge.js';
 import { makeDeck } from './deck.js';
 import { Person, Life, Floor, turnTo } from './crew.js';
 import { makeTalk } from './talk.js';
+import { lookOf } from './cast.js';
 
 const $ = (id) => document.getElementById(id), canvas = $('view');
-const CREW = { main: { model: 'marcus', height: 1.84 }, luna: { model: 'luna', height: 1.72 } };
 
 // ---------- the picture ----------
 let renderer;
@@ -45,6 +45,8 @@ const talk = makeTalk({
   talked(id) { lives[id]?.dismiss(45); },
   bye(id) { lives[id]?.dismiss(0.3, true); },
   speaking(id, v) { for (const l of crew) if (l.mode === 'with') l.person.talk = v && l.who.id === id ? 1 : 0; if (!v) lives[id]?.dismiss(45); else if (lives[id]) lives[id].leaveAt = null; },
+  thought(t) { lives[t.agentId]?.think(t.text); recall(); },
+  gather() { for (const l of crew) { l.call(); l.dismiss(60); } wake(); },
   live(id, st) { if (st) bridge.state.live[id] = st; else delete bridge.state.live[id]; if (lives[id]) lives[id].live = st; bridge.refresh(); wake(); },
 });
 let lastMic = null;
@@ -72,7 +74,7 @@ $('mic').onclick = () => talk.toggleMic(); $('yes').onclick = () => talk.answer(
 function nearest(max) { let b = null, bd = max; for (const l of crew) { const d = Math.hypot(l.person.pos.x - hero.pos.x, l.person.pos.z - hero.pos.z); if (d < bd) { bd = d; b = l; } } return b; }
 function around() { // what E would do here
   if (sitting) return { text: 'E  Stand up', do() { hero.stand(); sitting = null; } };
-  const l = nearest(2.1); const s = bridge.seats.filter((x) => !x.by).map((x) => [Math.hypot(x.x - hero.pos.x, x.z - hero.pos.z), x]).sort((a, b) => a[0] - b[0])[0]; const dl = l ? Math.hypot(l.person.pos.x - hero.pos.x, l.person.pos.z - hero.pos.z) : 9;
+  const l = nearest(2.1); const s = bridge.seats.filter((x) => !x.by && !x.lie).map((x) => [Math.hypot(x.x - hero.pos.x, x.z - hero.pos.z), x]).sort((a, b) => a[0] - b[0])[0]; const dl = l ? Math.hypot(l.person.pos.x - hero.pos.x, l.person.pos.z - hero.pos.z) : 9;
   if (l && l.mode === 'with' && l.who.id === talk.current && (talk.busy || (lastMic?.on && lastMic.by === 'ship'))) return null;
   if (l && (!s || dl < s[0] + 0.3)) return { text: `E  Talk to ${l.who.name}`, do() { talk.pick(l.who.id); if (!(lastMic?.on && lastMic.by === 'ship')) openType(); } };
   if (s && s[0] < 1.15) return { text: s[1] === bridge.captain ? 'E  Take the captain\'s chair' : 'E  Sit down', do() { sitting = s[1]; hero.move = null; hero.sitOn(s[1]); } };
@@ -151,31 +153,37 @@ function judge(ms) { // a slower graphics card gets a slightly smaller picture i
 // the lamp that makes the shadows: over the bridge, or following him on the app deck
 const over = { on: true, p: bridge.key.position.clone(), t: bridge.key.target.position.clone(), full: bridge.key.userData.power };
 function follow(dt) {
-  const k = bridge.key, home = hero.pos.z < ROOM.back + 1; const full = (home ? over.full : 26) * bridge.level;
+  const k = bridge.key, home = hero.pos.z < ROOM.back + 1 && hero.pos.x > -ROOM.x - 0.4; const full = (home ? over.full : 26) * bridge.level;
   if (home !== over.on) { k.intensity -= k.intensity * Math.min(1, dt * 9); if (k.intensity < 1) { over.on = home; if (home) { k.position.copy(over.p); k.target.position.copy(over.t); } } } else k.intensity += (full - k.intensity) * Math.min(1, dt * 5);
   if (!over.on) { k.position.set(hero.pos.x * 0.85, 3.35, hero.pos.z + 1.6); k.target.position.set(hero.pos.x, 0, hero.pos.z - 0.3); }
 }
 function step(dt) {
   time += dt; if (boarded) { steer(dt); hero.update(dt, everyone); } else { yaw = Math.sin(time * 0.12) * 0.35; hero.update(dt, everyone); }
   for (const l of crew) { l.update(dt, crew); l.person.update(dt, everyone); }
-  bridge.update(time, dt, everyone.some((p) => Math.abs(p.pos.x) < 2.4 && Math.abs(p.pos.z - ROOM.back) < 2.7)); deck.light(dt, hero.pos); follow(dt); look(dt); labels();
+  bridge.update(time, dt, everyone.some((p) => Math.abs(p.pos.x) < 2.4 && Math.abs(p.pos.z - ROOM.back) < 2.7)); deck.light(dt, hero.pos); bridge.quarters.update(time, dt, everyone); follow(dt); look(dt); labels();
   const here = floor.region(hero.pos.x, hero.pos.z)?.name; if (here && $('place').textContent !== here) $('place').textContent = here;
   const w = lives[talk.current]?.person; talk.place(w ? w.pos : { x: camera.position.x + dir.x, z: camera.position.z + dir.z }, camera.position, dir);
   if (boarded) { spot = typing() ? null : around(); $('prompt').hidden = !spot; if (spot && $('prompt').textContent !== spot.text) $('prompt').textContent = spot.text; }
 }
 
 // ---------- boarding ----------
+const rank = (a) => a.id === 'main' ? 0 : a.id === 'luna' ? 1 : 2; // these two start on the bridge
+const names = (n) => n.length < 2 ? n.join('') : `${n.slice(0, -1).join(', ')} and ${n.at(-1)}`;
+// what the agents really thought lately: on the news screen, and now and then over their own heads
+let past = [];
+async function recall() { try { past = (await (await fetch('/api/thoughts')).json()).thoughts || []; } catch { past = []; } bridge.state.news = past.slice(0, 8).map((t) => `${t.icon || ''} ${t.name}: ${t.text}`); }
+setInterval(() => { if (paused || !past.length) return; const t = past[Math.random() * past.length | 0], l = lives[t.agentId]; if (l && l.mode === 'idle' && !l.partner && !l.bubble && !l.act) l.think(t.text); }, 25000);
 async function systems() { try { const r = await (await fetch('/api/ship')).json(); bridge.state.pc = r.pc; } catch { /* the screen says so */ } }
 async function begin() {
   const { name, agents } = await talk.start(); $('shipName').textContent = `${name}'s ship`; document.title = `${name}'s ship`; bridge.state.agents = agents;
   $('load').textContent = 'Reading your desktop…'; const apps = await fetch('/api/ship/apps').then((r) => r.json()).then((r) => r.apps || []).catch(() => []);
   deck = makeDeck(apps, bridge); scene.add(deck.group); bridge.solid.push(...deck.solid); bridge.regions.push(...deck.regions); bridge.places.push(...deck.places); floor = new Floor(bridge.solid, bridge.regions);
-  const aboard = agents.filter((a) => CREW[a.id]); let n = 0; const tick = (p) => { $('load').textContent = `Bringing the crew aboard, ${++n} of ${aboard.length + 1}`; return p; };
-  const [me, ...rest] = await Promise.all([Person.load('/ship/models/astronaut.glb', 1.82, floor, bridge).then(tick), ...aboard.map((a) => Person.load(`/ship/models/${CREW[a.id].model}.glb`, CREW[a.id].height, floor, bridge).then(tick))]);
-  hero = me; hero.pos.set(0, 0, 7.4); scene.add(hero.root); const at = [[1.9, -5.0], [-1.9, -4.6]];
-  rest.forEach((p, i) => { p.pos.set(...[at[i][0], 0, at[i][1]]); p.face = Math.PI; scene.add(p.root); const l = new Life(aboard[i], p, bridge, () => hero); l.live = bridge.state.live[aboard[i].id] || null; crew.push(l); lives[aboard[i].id] = l; tagFor(l); });
-  everyone = [hero, ...rest]; systems(); setInterval(() => { if (!paused) { systems(); if (hero.pos.z > ROOM.back) running(); } }, 10000); running();
-  $('load').textContent = `${rest.length ? rest.map((_, i) => aboard[i].name).join(' and ') : 'Nobody'} on the bridge.`; $('go').hidden = false; requestAnimationFrame(frame); $('goMic').focus();
+  const aboard = [...agents].sort((a, b) => rank(a) - rank(b)).slice(0, 10); let n = 0; const tick = (p) => { $('load').textContent = `Bringing the crew aboard, ${++n} of ${aboard.length + 1}`; return p; };
+  const [me, ...rest] = await Promise.all([Person.load('/ship/models/astronaut.glb', 1.82, floor, bridge).then(tick), ...aboard.map((a) => { const k = lookOf(a.id); return Person.load(`/ship/models/${k.model}.glb`, k.height, floor, bridge, k.paint).then(tick); })]);
+  hero = me; hero.pos.set(0, 0, 7.4); scene.add(hero.root); const at = [[1.9, -5.0], [-1.9, -4.6]], home = bridge.places.filter((s) => s.x < -9); // the first two on the bridge, the others where they live
+  rest.forEach((p, i) => { const s = at[i] || [home[i % home.length].x, home[i % home.length].z]; p.pos.set(s[0], 0, s[1]); p.face = i < 2 ? Math.PI : home[i % home.length].face; scene.add(p.root); const l = new Life(aboard[i], p, bridge, () => hero); l.live = bridge.state.live[aboard[i].id] || null; crew.push(l); lives[aboard[i].id] = l; tagFor(l); });
+  everyone = [hero, ...rest]; systems(); recall(); setInterval(() => { if (!paused) { systems(); if (hero.pos.z > ROOM.back) running(); } }, 10000); running();
+  $('load').textContent = `${rest.length ? names(aboard.map((a) => a.name)) : 'Nobody'} on board.`; $('go').hidden = false; requestAnimationFrame(frame); $('goMic').focus();
 }
 function board(mic) { boarded = true; yaw = 0; $('start').hidden = true; $('hud').hidden = false; canvas.tabIndex = 0; canvas.focus(); talk.sound(); if (!always) { full(); lock(); } if (mic) talk.setMic(true); setTimeout(() => $('help').classList.add('gone'), 25000); }
 $('goMic').onclick = () => board(true); $('goQuiet').onclick = () => board(false);

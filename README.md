@@ -122,7 +122,7 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 
 ## The ship
 
-Press **Ship** on the desktop theme (or open http://localhost:8790/ship/) and you're standing on the bridge of your own spaceship, as your own avatar. The main assistant and Luna live there: they look out of the window, get coffee, sit at their stations, rest on the sofa and chat with each other. When one of them is really working on something, they go to their station and the screens show what they're doing.
+Press **Ship** on the desktop theme (or open http://localhost:8790/ship/) and you're standing on the bridge of your own spaceship, as your own avatar. Your agents live there, each with their own look, and pass the time in their own way. When one of them is really working on something, they go to their station and the screens show what they're doing.
 
 - **Move:** W walks, A and D steer, S turns you round, and the camera stays behind you so you see where you're going. Shift to run, the mouse to look, the wheel to zoom, V for first person, F for full screen, Esc to free the mouse.
 - **Talk:** board with the microphone (or press M), then say a name, such as "Luna, what's the weather?" They come to where you are and answer from there in their own voice. Say goodbye and they go back to their own things, and the microphone goes off. Without a microphone, press T and type, or walk up to someone and press E. Agents who aren't aboard yet answer too, without a body.
@@ -130,9 +130,12 @@ Press **Ship** on the desktop theme (or open http://localhost:8790/ship/) and yo
 - **Sit:** walk to a chair or the sofa and press E.
 - **Load:** about 13% more on an RTX 3060 Ti at 1920×1200 and 60 frames a second. Behind another window it slows down, and after a minute there it pauses until you come back.
 - **App deck:** through the door at the back of the bridge is a corridor with a room for each group on your desktop (Games, Create, Files and so on), and a place in it for every shortcut. Walk up to one and press E: the real app opens in front of the ship, and when you close it you're back on board. A green light means its window is open, and E then brings that window to the front. The rooms come from your desktop, so a new shortcut gets a place the next time you board (or the time after). Opening a game pauses the ship after a few seconds.
-- The Discord room and the rest of the crew come later.
+- **Crew deck:** through the doorway in the left wall of the bridge are the table and kitchen, a bunk for each, a garden, a training corner, an open-mic stage and the news desk. What the crew does fits the hour on your PC: they work by day, eat at mealtimes, relax in the evening and mostly sleep at night, and each has favourites (Joker likes the stage). Their small talk is written in `public/ship/cast.js`; thoughts with a 💭 are ones they really had, and the news screen shows the latest.
+- **Everyone, come here** calls the whole crew to you.
+- An agent you make later comes aboard too, with a colour of its own (up to ten).
+- The Discord room comes later.
 
-The bridge is made in code (`public/ship/bridge.js`). The 3D engine is [Three.js](https://threejs.org) (MIT). The characters are by [Quaternius](https://quaternius.com) (CC0): Astronaut, Business Man and Punk, from poly.pizza.
+The bridge is made in code (`public/ship/bridge.js`). The 3D engine is [Three.js](https://threejs.org) (MIT). The characters are by [Quaternius](https://quaternius.com) (CC0): Astronaut, Business Man, Punk, Casual Character and Adventurer, from poly.pizza.
 
 ## Looking at your screen
 - **As text, with numbers:** "look at my screen" reads it the way a web page is read, with no picture and nothing sent to a vision model. The agent gets the open apps, the text the app in front shows, and its numbered buttons. Then you can say "press 12" or "press Share Your Screen".

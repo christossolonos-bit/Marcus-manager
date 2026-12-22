@@ -9,7 +9,7 @@ const css = (c) => `#${c.toString(16).padStart(6, '0')}`;
 
 /** apps: [{ id, name, group, dir, icon }]. Returns { group, solid, regions, places, stands, update, running }. */
 export function makeDeck(apps, bridge) {
-  const group = new THREE.Group(), solid = [], regions = [], places = [], stands = [], screens = [], spots = [];
+  const group = new THREE.Group(), solid = [], regions = [], places = [], stands = [], screens = [], spots = [...bridge.spots];
   const { M, box, round, tube, put, finish } = makeKit(group, screens);
   const glow = (c, p = 1.5) => new THREE.MeshStandardMaterial({ color: 0, emissive: c, emissiveIntensity: p });
 
