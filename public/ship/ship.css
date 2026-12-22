@@ -1,0 +1,30 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #02060c; color: #e6f7ff; font: 16px/1.45 Bahnschrift, "Segoe UI", sans-serif; }
+canvas#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; }
+button { font: inherit; color: inherit; cursor: pointer; }
+#hud { position: fixed; inset: 0; pointer-events: none; }
+#hud > * { position: absolute; }
+#place { left: 24px; top: 18px; font-size: 18px; background: #041420cc; border: 1px solid #2a6f88; border-radius: 6px; padding: 6px 14px; }
+#mic { right: 24px; top: 18px; pointer-events: auto; background: #041420cc; border: 1px solid #2a6f88; border-radius: 6px; padding: 7px 14px; display: flex; gap: 10px; align-items: center; }
+.lamp { width: 10px; height: 10px; border-radius: 50%; background: #51636e; }
+#mic.on .lamp { background: #46ff96; box-shadow: 0 0 10px #46ff96; }
+#mic.wait .lamp { background: #ffb254; }
+#mic.hear .lamp { background: #fff; box-shadow: 0 0 16px #46ff96; }
+#prompt { left: 50%; top: 72%; transform: translateX(-50%); background: #041420cc; border: 1px solid #2a6f88; border-radius: 6px; padding: 6px 16px; }
+#caption { left: 50%; bottom: 74px; transform: translateX(-50%); width: min(860px, 86vw); text-align: center; background: #020a12c8; border-radius: 8px; padding: 10px 18px; font-size: 18px; max-height: 32vh; overflow: hidden; overflow-wrap: anywhere; }
+#who { color: #6fe6ff; margin-right: 8px; }
+#card { left: 50%; top: 26%; transform: translateX(-50%); width: min(560px, 90vw); pointer-events: auto; background: #1e1606f2; border: 2px solid #ffbe46; border-radius: 8px; padding: 16px 20px; }
+#card p { margin: 0 0 8px; font-weight: 600; } #card pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.4 inherit; margin: 0 0 12px; max-height: 30vh; overflow: auto; color: #e8d9b8; } #card pre:empty { display: none; }
+#card button { background: #3b2c0c; border: 1px solid #ffbe46; border-radius: 6px; padding: 7px 16px; margin-right: 10px; }
+#type { left: 50%; bottom: 20px; transform: translateX(-50%); width: min(720px, 90vw); display: flex; gap: 12px; align-items: center; pointer-events: auto; background: #041420ee; border: 1px solid #00d8ff; border-radius: 8px; padding: 8px 14px; }
+#type label { color: #6fe6ff; white-space: nowrap; } #line { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: #fff; font: inherit; }
+#help { left: 24px; bottom: 18px; max-width: calc(100% - 48px); font-size: 13px; color: #c4dfea; background: #020a12b8; border-radius: 6px; padding: 4px 10px; transition: opacity 1s; }
+#help.gone { opacity: 0; }
+#start { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; background: radial-gradient(circle at 50% 60%, #04182666, #02060ce6); }
+#start h1 { font-size: 52px; font-weight: 600; margin: 0 0 8px; text-shadow: 0 0 30px #00a8d8; } #start p { color: #9cc3d2; margin: 0 0 24px; }
+#go { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
+#go button { background: #06283a; border: 1px solid #00d8ff; border-radius: 8px; padding: 12px 26px; font-size: 18px; } #go button:hover, #go button:focus-visible { background: #0a4058; }
+.tag { left: 0; top: 0; text-align: center; font-size: 14px; text-shadow: 0 1px 4px #000; max-width: 260px; }
+.tag b { display: block; font-weight: 600; color: #dff7ff; } .tag i { display: block; font-style: normal; font-size: 12px; color: #ffd27a; }
+.bubble { display: inline-block; background: #eaf8ffe8; color: #06202c; text-shadow: none; border-radius: 10px; padding: 4px 11px; margin-bottom: 6px; } .bubble:empty { display: none; }

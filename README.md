@@ -120,6 +120,19 @@ Agents have their own **real Microsoft Edge window** on your screen, and you can
 - **Everything comes back** when Marcus stops, however he stops. A small watcher waits for the server to end, even when it's closed by force, then shows your icons again and puts your own wallpaper back. A copy of your wallpaper is kept in `data/wallpaper/` until then. If the PC was switched off while the theme was up, your saved copy is kept and used next time.
 - **Antivirus:** the Windows parts are built once into `data/native/` and loaded from there, instead of new files in the temp folder each time, which Bitdefender blocks. If your antivirus still stops it, allow only the `D:\AI CHRIS 2026` folder.
 
+## The ship
+
+Press **Ship** on the desktop theme (or open http://localhost:8790/ship/) and you're standing on the bridge of your own spaceship, as your own avatar. The main assistant and Luna live there: they look out of the window, get coffee, sit at their stations, rest on the sofa and chat with each other. When one of them is really working on something, they go to their station and the screens show what they're doing.
+
+- **Move:** WASD or the arrows, Shift to run, the mouse to look, the wheel to zoom, V for first person, F for full screen, Esc to free the mouse.
+- **Talk:** board with the microphone (or press M), then say a name, such as "Luna, what's the weather?" They come to where you are and answer from there in their own voice. Say goodbye and they go back to their own things, and the microphone goes off. Without a microphone, press T and type, or walk up to someone and press E. Agents who aren't aboard yet answer too, without a body.
+- **Permission cards** show in the ship: say yes or no, or press Y or N.
+- **Sit:** walk to a chair or the sofa and press E.
+- **Load:** about 13% more on an RTX 3060 Ti at 1920×1200 and 60 frames a second. Behind another window it slows down, and after a minute there it pauses until you come back.
+- The app deck (doors to your apps), the Discord room and the rest of the crew come later.
+
+The bridge is made in code (`public/ship/bridge.js`). The 3D engine is [Three.js](https://threejs.org) (MIT). The characters are by [Quaternius](https://quaternius.com) (CC0): Astronaut, Business Man and Punk, from poly.pizza.
+
 ## Looking at your screen
 - **As text, with numbers:** "look at my screen" reads it the way a web page is read, with no picture and nothing sent to a vision model. The agent gets the open apps, the text the app in front shows, and its numbered buttons. Then you can say "press 12" or "press Share Your Screen".
 - **The neon glow:** while an agent is looking at your screen or working an app's buttons, a soft cyan light glows around the edges of every monitor. It's click-through, never takes the focus, and is left out of screenshots and screen shares. `SCREEN_GLOW=off` turns it off, and `SCREEN_GLOW_COLOUR=#ff00ff` changes the colour.

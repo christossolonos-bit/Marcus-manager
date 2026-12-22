@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The ship</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/ship/ship.css">
+<script type="importmap">{ "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/" } }</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="hud" hidden>
+  <div id="place">Bridge</div>
+  <button id="mic" title="Microphone (M)"><span class="lamp"></span><span id="micText">Mic off</span></button>
+  <div id="prompt" hidden></div>
+  <div id="caption" hidden><b id="who"></b><span id="said"></span></div>
+  <div id="card" hidden><p id="cardText"></p><pre id="cardDetail"></pre><div><button id="yes">Allow once (Y)</button><button id="no">No (N)</button></div></div>
+  <form id="type" hidden><label id="typeTo" for="line"></label><input id="line" autocomplete="off" maxlength="2000"></form>
+  <div id="help">WASD walk · Shift run · E use or talk · T type · M microphone · V first person · F full screen · Esc free the mouse</div>
+</div>
+<div id="start">
+  <h1 id="shipName">The ship</h1>
+  <p id="load">Powering up…</p>
+  <div id="go" hidden><button id="goMic">Board with microphone</button><button id="goQuiet">Board without it</button></div>
+</div>
+<script type="module" src="/ship/main.js"></script>
+</body>
+</html>

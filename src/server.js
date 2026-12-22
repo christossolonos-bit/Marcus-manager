@@ -75,7 +75,9 @@ const clients = new Set();
 // The desktop theme's widgets listen too, but they don't count as an open page: with only them connected,
 // reminders still go to Discord and nothing is spoken for them.
 const themeClients = new Set();
-function broadcast(obj) { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const c of clients) c.write(line); for (const c of themeClients) c.write(line); }
+// The ship (public/ship): a window of its own, also not counted as an open page. It has the microphone while it wants it.
+const shipClients = new Set();
+function broadcast(obj) { const line = `data: ${JSON.stringify(obj)}\n\n`; for (const set of [clients, themeClients, shipClients]) for (const c of set) c.write(line); }
 onHoldChange((h) => broadcast({ type: 'browser-hold', ...h }));
 // the PC microphone (hands-free): what it hears goes to the open pages; the first page to claim a sentence handles it
 initMic(broadcast);
@@ -93,8 +95,8 @@ function pagesChanged() {
   // no page open for half a minute: stop listening (the page turns it back on when it opens with hands-free on)
   clearTimeout(micIdle);
   // (the robot's microphone needs the desktop theme instead of a page)
-  const nobody = () => !(micState().by === 'robot' ? themeClients : clients).size;
-  if (micState().on && nobody()) micIdle = setTimeout(() => { if (nobody()) setMic(false); }, 30_000);
+  const nobody = () => !({ robot: themeClients, ship: shipClients }[micState().by] || clients).size;
+  if (micState().on && nobody()) micIdle = setTimeout(() => { if (nobody()) setMic(false, micState().by); }, micState().by === 'ship' ? 4000 : 30_000);
 }
 // who is working and who is waiting for a turn (3 at a time), for the sidebar
 initTeam((st) => broadcast({ type: 'team', ...st }));
@@ -122,7 +124,7 @@ rem.initReminders(DATA, cfg.timezone, (r, { repeat, late }) => {
 // ---------- helpers ----------
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
-  '.webmanifest': 'application/manifest+json', '.json': 'application/json' };
+  '.webmanifest': 'application/manifest+json', '.json': 'application/json', '.glb': 'model/gltf-binary' };
 
 function sendJson(res, code, obj) {
   res.writeHead(code, { 'Content-Type': 'application/json' });
@@ -144,11 +146,19 @@ function readBody(req, limit = 12 * 1024 * 1024) {
   });
 }
 
+const THREE_DIR = path.join(ROOT, 'node_modules', 'three');
 function serveStatic(req, res) {
   const url = new URL(req.url, 'http://x');
   let file = path.normalize(path.join(PUBLIC, decodeURIComponent(url.pathname)));
   if (!file.startsWith(PUBLIC)) { res.writeHead(403); return res.end(); }
   if (url.pathname === '/') file = path.join(PUBLIC, 'index.html');
+  if (url.pathname === '/ship') { res.writeHead(302, { Location: '/ship/' }); return res.end(); }
+  if (url.pathname === '/ship/') file = path.join(PUBLIC, 'ship', 'index.html');
+  // the 3D engine, straight from node_modules (only its built files)
+  if (url.pathname.startsWith('/vendor/three/')) {
+    file = path.normalize(path.join(THREE_DIR, decodeURIComponent(url.pathname.slice('/vendor/three/'.length))));
+    if (!['build', path.join('examples', 'jsm')].some((d) => file.startsWith(path.join(THREE_DIR, d) + path.sep))) { res.writeHead(403); return res.end(); }
+  }
   fs.readFile(file, (err, buf) => {
     if (err) { res.writeHead(404); return res.end('Not found'); }
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
@@ -449,9 +459,12 @@ async function route(req, res) {
   if (method === 'POST' && pathname === '/api/mic') {
     const b = await readBody(req);
     if (b.pause !== undefined) { pauseMic(!!b.pause); return sendJson(res, 200, micState()); }
-    // the robot in the desktop theme turned it on: a page's own "off" doesn't stop it
-    if (!b.on && b.by !== 'robot' && micState().by === 'robot') return sendJson(res, 200, micState());
-    return sendJson(res, 200, setMic(!!b.on, b.by === 'robot' ? 'robot' : 'page'));
+    // the robot in the desktop theme or the ship turned it on: a page's own "off" doesn't stop it
+    const who = ['robot', 'ship'].includes(b.by) ? b.by : 'page', now = micState();
+    if (!b.on && who !== now.by && ['robot', 'ship'].includes(now.by)) return sendJson(res, 200, now);
+    // a page that keeps listening doesn't take it from the ship either
+    if (b.on && who === 'page' && now.on && now.by === 'ship') return sendJson(res, 200, now);
+    return sendJson(res, 200, setMic(!!b.on, who));
   }
   if (method === 'POST' && pathname === '/api/robot/there') { robotThere((await readBody(req)).id); return sendJson(res, 200, { ok: true }); }
   // The robot heard a sentence: who is it for? (a yes/no for a card, another agent by name, a goodbye, or the agent he is with)
@@ -518,6 +531,13 @@ async function route(req, res) {
     const all = store.listAgents().flatMap((a) => (store.getAgent(a.id)?.thoughts || []).map((t) => ({ ...t, agentId: a.id, name: a.name, icon: a.icon })));
     return sendJson(res, 200, { thoughts: all.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 15) });
   }
+  // the ship's screen with the PC's readings
+  if (method === 'GET' && pathname === '/api/ship') {
+    const r = await readings('gpu,cpu,memory,disks').catch(() => ({})), g = r.gpu?.[0] || {};
+    const pc = [['Processor', r.cpu?.loadPct, '%'], ['Graphics card', g.loadPct, '%', g.tempC != null ? `${g.tempC}°C · ` : ''], ['Memory', r.memory?.usedPct, '% used'], ...(r.drives || []).slice(0, 2).map((d) => [`Drive ${d.drive}`, d.freePct != null ? 100 - d.freePct : null, `% used · ${d.freeGB} GB free`])]
+      .filter((x) => x[1] != null).map(([name, pct, unit, before = '']) => ({ name, pct, value: `${before}${pct}${unit}` }));
+    return sendJson(res, 200, { pc });
+  }
   if (method === 'GET' && pathname === '/api/config') {
     const t = tiers();
     return sendJson(res, 200, { name: store.getAgent('main')?.name || cfg.name, discord: { ...discordStatus(), calls: voiceStatus().length }, models: { big: t.big.map(shortName), small: t.small.map(shortName), vision: t.vision.map(shortName) }, voice: voiceEnabled(), voices: voiceList().map((v) => v.name), browserSpeed: getSpeed(), browserHold: holdState() });
@@ -538,8 +558,9 @@ async function route(req, res) {
   if (method === 'GET' && pathname === '/api/events') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     res.write(': hello\n\n');
-    const theme = new URL(req.url, 'http://x').searchParams.get('client') === 'theme';
-    const set = theme ? themeClients : clients;
+    const kind = new URL(req.url, 'http://x').searchParams.get('client');
+    const theme = kind === 'theme' || kind === 'ship';
+    const set = kind === 'ship' ? shipClients : theme ? themeClients : clients;
     set.add(res);
     pagesChanged();
     res.write(`data: ${JSON.stringify(micState())}\n\n`);

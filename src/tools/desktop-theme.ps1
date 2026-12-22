@@ -90,6 +90,9 @@ $groups = @($order | Where-Object { $g = $_; @($items | Where-Object Group -eq $
 # groups someone named themselves come after the usual ones
 $extra = @($items | ForEach-Object Group | Sort-Object -Unique | Where-Object { $_ -notin $order })
 foreach ($g in $extra) { $groups += [pscustomobject]@{ Name = $g; Items = @($items | Where-Object Group -eq $g) } }
+# the ship (public/ship): one press opens it, so it has no apps to unfold
+$ship = [pscustomobject]@{ Name = 'The ship'; Path = "$ServerUrl/ship/"; Target = ''; Group = 'Ship'; IsDir = $false; Kind = 'ship' }
+if ($ServerUrl) { $groups += [pscustomobject]@{ Name = 'Ship'; Items = @($ship) } }
 
 # icons: the real ones (32 px from Windows), drawn a little larger
 $iconCache = @{}
@@ -358,7 +361,7 @@ function Show-Orbit {
     $angle = -90 + 360.0 * $i / $n
     $x = $cx + [Math]::Cos($angle * [Math]::PI / 180) * $rad - $size / 2
     $y = $cy + [Math]::Sin($angle * [Math]::PI / 180) * $rad - $size / 2
-    $node = New-Node $groups[$i].Name $groups[$i].Items.Count $size
+    $node = New-Node $groups[$i].Name $(if ($groups[$i].Items[0].Kind -eq 'ship') { $null } else { $groups[$i].Items.Count }) $size
     $node.Tag = $groups[$i]
     Place $node $x $y
     if ($scene) {
@@ -380,6 +383,7 @@ function Show-Orbit {
 function Start-Item($item, $scale) {
   # $scale: the tile's ScaleTransform, for a short flash
   if ($scale) { $fl = Anim 1.35 1.0 0.5; $scale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $fl); $scale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $fl) }
+  if ($item.Kind -eq 'ship') { Start-Process msedge -ArgumentList "--app=$($item.Path)", '--start-fullscreen'; return } # its own window; it goes full screen when he boards
   # folders open inside the theme
   $folder = ''
   if ($item.Kind -eq 'shell') { $folder = $item.Target }
@@ -394,6 +398,7 @@ if ($scene) { . (Join-Path $PSScriptRoot 'desktop-mate.ps1') } # the little robo
 # in 3D the pod flies apart first, then its apps come out of the open reactor
 $script:choosing = $null
 function Choose-Group($node) {
+  if ($node.Tag.Items[0].Kind -eq 'ship') { Start-Item $ship; return }
   if (-not $scene) { Open-Group $node.Tag; return }
   if ($script:choosing) { return }
   $script:choosing = $node.Tag; Burst-Pods $node
