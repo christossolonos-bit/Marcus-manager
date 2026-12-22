@@ -36,7 +36,7 @@ function New-Widget([string]$key, [string]$titleText, [double]$x, [double]$y, [d
   $b.Child = $dock
   # the title bar: drag it to move the widget
   $head = New-Object System.Windows.Controls.DockPanel
-  $head.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(90, 0, 60, 80))
+  $head.Background = Relief 105 28
   $head.Cursor = [System.Windows.Input.Cursors]::SizeAll
   [System.Windows.Controls.DockPanel]::SetDock($head, 'Top')
   $right = New-Object System.Windows.Controls.StackPanel; $right.Orientation = 'Horizontal'
@@ -61,6 +61,7 @@ function New-Widget([string]$key, [string]$titleText, [double]$x, [double]$y, [d
     if (-not $script:drag) { return }
     $p = $e.GetPosition($root)
     Place $script:drag.Box ([Math]::Max(0, [Math]::Min($W - 80 * $k, $p.X - $script:drag.dx))) ([Math]::Max(0, [Math]::Min($H - 40 * $k, $p.Y - $script:drag.dy)))
+    if ($scene) { Sync-Slab $script:drag.Box }
   })
   $head.Add_MouseLeftButtonUp({ param($s, $e) if ($script:drag) { $script:drag = $null; $s.ReleaseMouseCapture(); Save-Widgets }; $e.Handled = $true })
   # fold / unfold
@@ -68,13 +69,14 @@ function New-Widget([string]$key, [string]$titleText, [double]$x, [double]$y, [d
   $fold.Tag = $wd
   $fold.Add_MouseLeftButtonUp({ param($s, $e)
     $e.Handled = $true; $wd2 = $s.Tag
-    if ($wd2.Body.Visibility -eq 'Visible') { $wd2.Body.Visibility = 'Collapsed'; $wd2.Box.Height = [double]::NaN } else { $wd2.Body.Visibility = 'Visible'; if ($wd2.Height) { $wd2.Box.Height = $wd2.Height } }
+    if ($wd2.Body.Visibility -eq 'Visible') { $wd2.Body.Visibility = 'Collapsed'; $wd2.Box.Height = [double]::NaN } else { $wd2.Body.Visibility = 'Visible'; if ($wd2.Height) { $wd2.Box.Height = $wd2.Height }; if ($scene) { $wd2.Box.UpdateLayout(); Fly-Rings $wd2.Box; Open-Slab $wd2.Box; $wd2.Body.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Anim 0 1 0.6 $false 0.15)) } }
     Save-Widgets
   })
   [void]$right.Children.Add($fold)
   if ($saved -and $saved.folded) { $body.Visibility = 'Collapsed'; $b.Height = [double]::NaN }
   Place $b $x $y
   [void]$root.Children.Add($b)
+  if ($scene) { $b.BorderThickness = New-Object System.Windows.Thickness 0; $b.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(120, 2, 12, 20)); [void](Add-Slab $b $key) }
   $script:widgets[$key] = $wd
   $wd
 }
@@ -99,11 +101,11 @@ function New-Button([string]$label, [string]$tip = '') {
   $b.Padding = New-Object System.Windows.Thickness (12 * $k), (6 * $k), (12 * $k), (6 * $k)
   $b.BorderBrush = Brush 190; $b.BorderThickness = New-Object System.Windows.Thickness 1
   $b.CornerRadius = New-Object System.Windows.CornerRadius (3 * $k)
-  $b.Background = New-Object System.Windows.Media.SolidColorBrush (Col 40)
+  $b.Background = Relief 100 22
   $b.Cursor = [System.Windows.Input.Cursors]::Hand; if ($tip) { $b.ToolTip = $tip }
   $t = Text $label (14 * $k) $white 'SemiBold'; $t.HorizontalAlignment = 'Center'; $b.Child = $t
-  $b.Add_MouseEnter({ param($s) $s.BorderBrush = Brush 255 $hot; $s.Background = New-Object System.Windows.Media.SolidColorBrush (Col 85) })
-  $b.Add_MouseLeave({ param($s) $s.BorderBrush = Brush 190; $s.Background = New-Object System.Windows.Media.SolidColorBrush (Col 40) })
+  $b.Add_MouseEnter({ param($s) $s.BorderBrush = Brush 255 $hot; $s.Background = Relief 190 60 })
+  $b.Add_MouseLeave({ param($s) $s.BorderBrush = Brush 190; $s.Background = Relief 100 22 })
   $b
 }
 
@@ -237,6 +239,10 @@ if ($ServerUrl) {
   $chatScroll.Content = $chatList
   [void]$wChat.Body.Children.Add($chatScroll)
   $player = New-Object System.Windows.Media.MediaPlayer
+  $player.Add_MediaEnded({ End-Speaking }); $player.Add_MediaFailed({ End-Speaking })
+  $micBtn = New-HeadButton '🎙' 'Talk to the team: the robot comes and listens'
+  $micBtn.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; if ($script:mate -and -not $script:micOn) { Call-Mate }; if ($script:mate -and $script:mate.Here) { Switch-MateMic } else { [void](Set-ThemeMic (-not $script:micOn)) } })
+  [void]$wChat.Right.Children.Insert(0, $micBtn)
 }
 
 $script:agentsList = @()
@@ -245,6 +251,71 @@ $script:live = @{}
 $script:waiting = @()
 $script:turn = $null      # the chat turn in progress: @{ tag; agentId; tb; text; state }
 $script:connected = $false
+
+# ---------- the microphone (the robot is its face: desktop-mate.ps1) ----------
+$script:micOn = $false; $script:micReady = $false; $script:micMine = $false; $script:micAble = $false; $script:micHearing = $false
+$script:micSpeaking = $false; $script:spokeAt = [DateTime]::MinValue; $script:lastSaid = ''; $script:heardNext = $null; $script:asking = $null; $script:micAfter = $null
+function Set-ThemeMic([bool]$on) {
+  try { $r = Http-Json 'POST' '/api/mic' @{ on = $on; by = 'robot' } } catch { return $false }
+  if ($r) { On-Mic $r }
+  if (-not $on) { $script:micAfter = $null; $script:heardNext = $null }
+  $on -eq [bool]$r.on
+}
+function On-Mic($ev) {
+  $script:micAble = [bool]$ev.available; $script:micOn = [bool]$ev.on; $script:micReady = [bool]$ev.ready; $script:micMine = $ev.on -and $ev.by -eq 'robot'
+  if (-not $ev.on) { $script:micHearing = $false }
+  if ($micBtn) { $micBtn.Foreground = New-Object System.Windows.Media.SolidColorBrush $(if ($ev.on) { [System.Windows.Media.Color]::FromRgb(90, 230, 150) } else { $soft }); $micBtn.ToolTip = $(if (-not $ev.available) { 'The PC microphone is off (PC_MIC)' } elseif ($ev.on) { 'Listening (click to stop)' } else { 'Talk to the team: the robot comes and listens' }) }
+  if ($ev.error -and $ev.on) { Add-Note "🎙 $($ev.error)" }
+}
+# the speakers' own sound coming back: most of what was heard is in the reply just spoken
+function Is-Echo([string]$text) {
+  if (-not $script:micSpeaking -and ([DateTime]::Now - $script:spokeAt).TotalSeconds -gt 2.5) { return $false }
+  $split = { param($s) @(($s.ToLower() -replace "[^\p{L}\p{N}' ]", ' ').Split(' ') | Where-Object { $_.Length -gt 1 }) }
+  $heard = & $split $text; if (-not $heard.Count) { return $true }
+  $said = & $split $script:lastSaid
+  @($heard | Where-Object { $said -contains $_ }).Count / $heard.Count -ge 0.6
+}
+function On-Heard($ev) {
+  if (-not $script:micMine -or (Is-Echo ([string]$ev.text))) { return }
+  $script:micHearing = $false
+  try { $r = Http-Json 'POST' '/api/mic/heard' @{ id = $ev.id; text = $ev.text; agentId = $script:chatAgent; asking = [bool]$script:asking } } catch { return }
+  if (-not $r.ok) { return }                         # another page has it
+  if ($script:micSpeaking) { $player.Stop(); $script:micSpeaking = $false; $script:spokeAt = [DateTime]::Now }
+  if ($r.decision -and $script:asking) { Answer-Approval $script:asking $r.decision; return }
+  if ($r.agentId) { Voice-To ([string]$r.agentId) ([string]$r.rest); return }
+  if ($r.goodbye) { $script:micAfter = @{ action = 'end' } }
+  Send-Heard ([string]$ev.text)
+}
+function Voice-To([string]$id, [string]$rest = '') {
+  $from = Agent-Name $script:chatAgent
+  if ($script:turn) { $script:heardNext = @{ id = $id; text = $rest; from = $from }; Stop-Chat; return }
+  Select-ChatAgent $id $false; Add-Note "🎙 You're talking to $(Agent-Name $id) now."
+  if ($script:mate) { Say-Mate (Agent-Name $id) 2 }
+  if ($rest) { Send-Text $rest $true } else { Send-Text "(talking to $(Agent-Name $id) now)" $true $from }
+}
+function Send-Heard([string]$text) {
+  if ($script:turn) { # while it works: a correction; while it only talks: the new message takes over
+    if ($script:turn.agentId -eq $script:chatAgent -and $text -notmatch '^\W*(stop|cancel|stop it|stop that|never ?mind|forget it)\W*$') {
+      try { $r = Http-Json 'POST' '/api/steer' @{ agentId = $script:chatAgent; text = $text }; if ($r.ok) { [void](Add-Bubble 'user' $text 'While it works'); return } } catch { }
+      $script:heardNext = @{ id = $script:chatAgent; text = $text; from = '' }
+    }
+    Stop-Chat; return
+  }
+  Send-Text $text $true
+}
+# the reply has been said: now the mic goes off, or the talk passes to another agent, if that was asked
+function End-Speaking {
+  $script:micSpeaking = $false; $script:spokeAt = [DateTime]::Now
+  if ($script:turn) { return }
+  $a = $script:micAfter; $script:micAfter = $null
+  if (-not $a -or -not $script:micMine) { return }
+  if ($a.action -eq 'end') { [void](Set-ThemeMic $false); Add-Note '🎙 Mic off. Click the robot when you want to talk again.'; if ($script:mate) { Say-Mate 'Bye!' 1.6 } } elseif ($a.agentId) { Voice-To $a.agentId }
+}
+function Answer-Approval($tg, [string]$decision) {
+  $script:asking = $null
+  try { [void](Http-Json 'POST' "/api/approvals/$($tg.id)" @{ decision = $decision }) } catch { }
+  $tg.row.Children.Clear(); [void]$tg.row.Children.Add((Text $(if ($decision -eq 'deny') { '✕ Denied' } else { '✓ Allowed' }) (13 * $k) $hot 'Bold'))
+}
 
 function Clean-Text([string]$s) {
   # replies are written for the page (Markdown): shown here as plain text
@@ -299,12 +370,12 @@ function Show-Tabs {
     [void]$tabs.Children.Add($b)
   }
 }
-function Select-ChatAgent([string]$id) {
+function Select-ChatAgent([string]$id, [bool]$type = $true) {
   $script:chatAgent = $id
   Show-Tabs
   Load-History
   Update-ChatStatus
-  [void]$inputBox.Focus()
+  if ($type) { [void]$inputBox.Focus() }
 }
 function Load-History {
   $chatList.Children.Clear()
@@ -339,13 +410,18 @@ function Send-Chat {
   if (-not $text) { return }
   if ($script:turn) { Add-Note "$(Agent-Name $script:turn.agentId) is still replying in the other chat. Wait a moment, or stop it there."; return }
   $inputBox.Text = ''
+  Send-Text $text
+}
+# $heard: said through the microphone (the answer is always spoken then); $from: who passed the talk on
+function Send-Text([string]$text, [bool]$heard = $false, [string]$from = '') {
   # the hint ("Say hello…") goes once there is a conversation
   if ($chatList.Children.Count -eq 1 -and $chatList.Children[0] -is [System.Windows.Controls.TextBlock]) { $chatList.Children.Clear() }
-  [void](Add-Bubble 'user' $text)
+  if (-not $from) { [void](Add-Bubble 'user' $text) }
   $tag = [Guid]::NewGuid().ToString('N').Substring(0, 8)
   $state = [hashtable]::Synchronized(@{ req = $null; stopped = $false })
-  $script:turn = @{ tag = $tag; agentId = $script:chatAgent; tb = $null; text = ''; state = $state }
-  $json = @{ agentId = $script:chatAgent; text = $text; voice = [bool]$script:widgetState['voice'] } | ConvertTo-Json -Compress
+  $script:turn = @{ tag = $tag; agentId = $script:chatAgent; tb = $null; text = ''; state = $state; heard = $heard }
+  $say = @{ agentId = $script:chatAgent; text = $text; voice = $heard -or [bool]$script:widgetState['voice'] }; if ($heard) { $say.heard = $true }; if ($from) { $say.handover = $from }
+  $json = $say | ConvertTo-Json -Compress
   Start-Background $chatCode @($ServerUrl, $json, $q, $tag, $state)
   Update-ChatStatus
 }
@@ -353,7 +429,7 @@ function Stop-Chat {
   if (-not $script:turn) { return }
   $script:turn.state.stopped = $true
   try { $script:turn.state.req.Abort() } catch { }
-  $player.Stop()
+  $player.Stop(); $script:micSpeaking = $false; $script:spokeAt = [DateTime]::Now; $script:asking = $null
 }
 function Add-Approval($ev) {
   $b = New-Object System.Windows.Controls.Border
@@ -374,13 +450,15 @@ function Add-Approval($ev) {
     $bt = New-Button $c[1]; $bt.Margin = New-Object System.Windows.Thickness 0, 0, (8 * $k), 0
     $bt.Tag = @{ id = $ev.id; decision = $c[0]; row = $row; label = $c[1] }
     $bt.Add_MouseLeftButtonUp({ param($s, $e)
-      $e.Handled = $true; $tg = $s.Tag
+      $e.Handled = $true; $tg = $s.Tag; $script:asking = $null
       try { [void](Http-Json 'POST' "/api/approvals/$($tg.id)" @{ decision = $tg.decision }) } catch { }
       $tg.row.Children.Clear(); [void]$tg.row.Children.Add((Text $(if ($tg.decision -eq 'deny') { '✕ Denied' } else { "✓ $($tg.label)" }) (13 * $k) $hot 'Bold'))
     })
     [void]$row.Children.Add($bt)
   }
   [void]$sp.Children.Add($row)
+  $script:asking = @{ id = $ev.id; row = $row }
+  if ($script:micOn -and $script:mate) { Say-Mate 'Yes or no?' 6 }
   [void]$chatList.Children.Add($b); $chatScroll.ScrollToEnd()
 }
 function On-Chat([string]$tag, $ev) {
@@ -389,20 +467,25 @@ function On-Chat([string]$tag, $ev) {
   $here = $tn.agentId -eq $script:chatAgent
   switch ([string]$ev.type) {
     'delta' {
-      $tn.text += [string]$ev.text
+      $tn.text += [string]$ev.text; $script:lastSaid = $tn.text
       if ($here) { if (-not $tn.tb) { $tn.tb = Add-Bubble 'assistant' '' }; $tn.tb.Text = $tn.text; $chatScroll.ScrollToEnd() }
     }
     'note' { if ($here) { Add-Note ([string]$ev.text) } }
     'asking' { if ($here) { Add-Note "$($ev.icon) Asking $($ev.name)…" } }
     'buttons' { if ($here) { Add-Note "📋 $($ev.title): $(@($ev.items).Count) buttons, numbered on your screen." } }
     'approval' { if ($here) { Add-Approval $ev } }
-    'audio' { if ($script:widgetState['voice'] -and $ev.url) { try { $player.Open([Uri]("$ServerUrl$($ev.url)")); $player.Play() } catch { } } }
+    'audio' { if (($tn.heard -or $script:widgetState['voice']) -and $ev.url) { try { $player.Open([Uri]("$ServerUrl$($ev.url)")); $player.Play(); $script:micSpeaking = $true } catch { } } }
+    'voice' { if ($tn.heard) { $script:micAfter = @{ action = [string]$ev.action; agentId = [string]$ev.agentId } } } # the agent ends the talk, or passes it on
+    'say' { if ($script:mate -and $tn.heard) { Say-Mate ([string]$ev.text) 2.5 } }
     'error' { if ($here) { Add-Note "⚠️ $($ev.message)" ([System.Windows.Media.Color]::FromRgb(255, 130, 120)) } }
     'end' {
       if ($tn.tb -and $here) { $tn.tb.Text = Clean-Text $tn.text }
       if ($tn.state.stopped -and $here) { Add-Note 'Stopped.' }
-      $script:turn = $null
+      $script:turn = $null; $script:asking = $null; $script:lastSaid = $tn.text
       Update-ChatStatus
+      $nx = $script:heardNext; $script:heardNext = $null
+      if ($nx -and $script:micOn) { if ($nx.id -ne $script:chatAgent) { Voice-To $nx.id $nx.text } else { Send-Text $nx.text $true } }
+      elseif (-not $script:micSpeaking) { End-Speaking }
     }
   }
 }
@@ -455,6 +538,7 @@ function Show-Agents {
   if ($busy -ne $script:coreBusy) {
     $script:coreBusy = $busy
     if ($reactor) { Set-ReactorBusy $busy }
+    if ($scene) { Tell-Mate $(if ($busy) { 'busy' } else { 'ready' }) }
     $ba2 = if ($busy) { Anim 0.9 1.12 0.8 $true } else { Anim 0.94 1.06 2.6 $true }; $ba2.AutoReverse = $true
     $breath.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $ba2); $breath.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $ba2)
   }
@@ -501,6 +585,10 @@ function On-Event($ev) {
       # a reply finished somewhere else (the page, the microphone, Discord): show the conversation as it is now
       if ($ev.state -eq 'ready' -and [string]$ev.agentId -eq $script:chatAgent -and -not ($script:turn -and $script:turn.agentId -eq $script:chatAgent)) { Load-History }
     }
+    'mic' { On-Mic $ev; if ($ev.on -and $script:mate -and -not $script:mate.Here) { Call-Mate } } # he comes when the microphone goes on
+    'mic-speaking' { $script:micHearing = [bool]$ev.on -and $script:micOn }
+    'heard' { On-Heard $ev }
+    'robot' { if ($scene) { Order-Mate $ev } else { [void](Http-Json 'POST' '/api/robot/there' @{ id = $ev.id }) } }
     'team' { $script:waiting = @($ev.waiting); Show-Agents }
     'agents' { Load-Agents }
     'thought' { if ($thList.Children.Count -and $thList.Children[0] -is [System.Windows.Controls.TextBlock]) { $thList.Children.Clear() }; Add-Thought $ev $true }

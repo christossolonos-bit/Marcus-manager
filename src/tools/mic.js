@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mic_listen.py');
 let proc = null, ready = false, wanted = false, device = '', engine = '', paused = false, fails = 0, lastError = '';
+let by = ''; // who turned it on: 'page', or 'robot' (the desktop theme's)
 let emit = () => {};
 
 export const pcMicWanted = () => process.platform === 'win32' && !/^(off|false|0|no)$/i.test(process.env.PC_MIC || '');
@@ -18,7 +19,7 @@ export const pcMicWanted = () => process.platform === 'win32' && !/^(off|false|0
 export function initMic(send) { emit = send; }
 
 export function micState() {
-  return { type: 'mic', available: pcMicWanted(), on: wanted, ready, device, engine, paused, error: lastError || undefined };
+  return { type: 'mic', available: pcMicWanted(), on: wanted, by, ready, device, engine, paused, error: lastError || undefined };
 }
 const tell = () => emit(micState());
 
@@ -58,9 +59,9 @@ function launch() {
 }
 
 /** Turns listening on or off (the page's 🎙 button). */
-export function setMic(on) {
+export function setMic(on, who = 'page') {
   if (!pcMicWanted()) return micState();
-  wanted = !!on;
+  wanted = !!on; by = who;
   if (wanted) { fails = 0; launch(); }
   else { try { proc?.stdin.write('quit\n'); } catch { /* gone */ } setTimeout(() => { try { proc?.kill(); } catch { /* gone */ } }, 1500).unref?.(); }
   tell();

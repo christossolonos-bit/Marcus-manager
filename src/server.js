@@ -14,7 +14,7 @@ import { startDecider } from './decide.js';
 import { startAIEvolution } from './aievolution.js';
 import { initFiles } from './tools/files.js';
 import { requestApproval, decide } from './approvals.js';
-import { handOver } from '../public/voicechat.js';
+import { handOver, isGoodbye, approvalWord } from '../public/voicechat.js';
 import * as rem from './reminders.js';
 import * as rt from './routines.js';
 import { initTeam, status as teamStatus } from './team.js';
@@ -25,6 +25,7 @@ import { initBrowserRoutines } from './tools/browser-routines.js';
 import { initPc, readings } from './tools/pc.js';
 import { startWallpaper } from './tools/wallpaper.js';
 import { startWakeWord } from './tools/wake.js';
+import { initRobot, robotThere } from './tools/robot.js';
 import { initMic, micState, setMic, pauseMic } from './tools/mic.js';
 import { initActions } from './actions.js';
 import { initMemory, warmUp } from './memory.js';
@@ -78,12 +79,22 @@ function broadcast(obj) { const line = `data: ${JSON.stringify(obj)}\n\n`; for (
 onHoldChange((h) => broadcast({ type: 'browser-hold', ...h }));
 // the PC microphone (hands-free): what it hears goes to the open pages; the first page to claim a sentence handles it
 initMic(broadcast);
+initRobot((ev) => { for (const c of themeClients) c.write(`data: ${JSON.stringify(ev)}\n\n`); }, () => themeClients.size > 0);
 const micClaims = new Map();
+function claimHeard(id) {
+  const key = String(id || '');
+  if (!key || micClaims.has(key)) return false;
+  micClaims.set(key, Date.now());
+  for (const [k, t] of micClaims) if (Date.now() - t > 600_000) micClaims.delete(k);
+  return true;
+}
 let micIdle = null;
 function pagesChanged() {
   // no page open for half a minute: stop listening (the page turns it back on when it opens with hands-free on)
   clearTimeout(micIdle);
-  if (!clients.size && micState().on) micIdle = setTimeout(() => { if (!clients.size) setMic(false); }, 30_000);
+  // (the robot's microphone needs the desktop theme instead of a page)
+  const nobody = () => !(micState().by === 'robot' ? themeClients : clients).size;
+  if (micState().on && nobody()) micIdle = setTimeout(() => { if (nobody()) setMic(false); }, 30_000);
 }
 // who is working and who is waiting for a turn (3 at a time), for the sidebar
 initTeam((st) => broadcast({ type: 'team', ...st }));
@@ -438,15 +449,25 @@ async function route(req, res) {
   if (method === 'POST' && pathname === '/api/mic') {
     const b = await readBody(req);
     if (b.pause !== undefined) { pauseMic(!!b.pause); return sendJson(res, 200, micState()); }
-    return sendJson(res, 200, setMic(!!b.on));
+    // the robot in the desktop theme turned it on: a page's own "off" doesn't stop it
+    if (!b.on && b.by !== 'robot' && micState().by === 'robot') return sendJson(res, 200, micState());
+    return sendJson(res, 200, setMic(!!b.on, b.by === 'robot' ? 'robot' : 'page'));
+  }
+  if (method === 'POST' && pathname === '/api/robot/there') { robotThere((await readBody(req)).id); return sendJson(res, 200, { ok: true }); }
+  // The robot heard a sentence: who is it for? (a yes/no for a card, another agent by name, a goodbye, or the agent he is with)
+  if (method === 'POST' && pathname === '/api/mic/heard') {
+    const { id, text = '', agentId = 'main', asking } = await readBody(req);
+    if (!claimHeard(id)) return sendJson(res, 409, { ok: false });
+    const decision = asking ? approvalWord(String(text)) : null;
+    if (decision) return sendJson(res, 200, { ok: true, decision });
+    const team = store.listAgents().map((a) => ({ id: a.id, name: a.name }));
+    const to = handOver(String(text), team, String(agentId), { called: true });
+    if (to) return sendJson(res, 200, { ok: true, agentId: to.agentId, rest: to.rest });
+    return sendJson(res, 200, { ok: true, goodbye: isGoodbye(String(text), team) });
   }
   if (method === 'POST' && pathname === '/api/mic/claim') {
     const { id } = await readBody(req);
-    const key = String(id || '');
-    if (!key || micClaims.has(key)) return sendJson(res, 409, { ok: false });
-    micClaims.set(key, Date.now());
-    for (const [k, t] of micClaims) if (Date.now() - t > 600_000) micClaims.delete(k);
-    return sendJson(res, 200, { ok: true });
+    return claimHeard(id) ? sendJson(res, 200, { ok: true }) : sendJson(res, 409, { ok: false });
   }
   if (method === 'POST' && pathname === '/api/steer') {
     const { agentId, text } = await readBody(req);
@@ -520,13 +541,14 @@ async function route(req, res) {
     const theme = new URL(req.url, 'http://x').searchParams.get('client') === 'theme';
     const set = theme ? themeClients : clients;
     set.add(res);
-    if (!theme) { pagesChanged(); res.write(`data: ${JSON.stringify(micState())}\n\n`); }
+    pagesChanged();
+    res.write(`data: ${JSON.stringify(micState())}\n\n`);
     res.write(`data: ${JSON.stringify({ type: 'team', ...teamStatus() })}\n\n`);
     for (const [agentId, l] of Object.entries(liveState())) res.write(`data: ${JSON.stringify({ type: 'live', agentId, ...l })}\n\n`);
     // results of routines that ran while no page was open (shown, not spoken)
     if (!theme) for (const item of unseen.splice(0)) res.write(`data: ${JSON.stringify({ ...item, late: true })}\n\n`);
     const ping = setInterval(() => res.write(': ping\n\n'), 25000);
-    req.on('close', () => { clearInterval(ping); set.delete(res); if (!theme) pagesChanged(); });
+    req.on('close', () => { clearInterval(ping); set.delete(res); pagesChanged(); });
     return;
   }
   if (method === 'POST' && (m = pathname.match(/^\/api\/approvals\/([a-f0-9]{12})$/))) {

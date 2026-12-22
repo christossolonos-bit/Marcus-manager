@@ -29,7 +29,7 @@ function New-FolderShape([double]$size, [string]$kind = 'folder') {
   $p = New-Object System.Windows.Shapes.Path
   $p.Data = if ($kind -eq 'drive') { [System.Windows.Media.Geometry]::Parse('M2,8 L30,8 L30,22 L2,22 Z M6,16 L10,16 M24,15 A1.5,1.5 0 1 1 24,15.1') } else { [System.Windows.Media.Geometry]::Parse('M1,5 L12,5 L15,8 L31,8 L31,26 L1,26 Z') }
   $p.Stretch = 'Uniform'; $p.Width = $size; $p.Height = $size * 0.8
-  $p.Fill = Brush 60; $p.Stroke = Brush 255 $hot; $p.StrokeThickness = 1.6 * $k
+  $p.Fill = Relief 235 60; $p.Stroke = Brush 255 $hot; $p.StrokeThickness = 1.6 * $k
   $p.IsHitTestVisible = $false
   $p
 }
@@ -43,10 +43,12 @@ $folderPanel.Background = New-Object System.Windows.Media.SolidColorBrush ([Syst
 $folderPanel.BorderBrush = Brush 235 $hot; $folderPanel.BorderThickness = New-Object System.Windows.Thickness (2 * $k)
 $folderPanel.CornerRadius = New-Object System.Windows.CornerRadius (6 * $k)
 Glow $folderPanel 34 230
+if ($scene) { $folderPanel.Effect = $null; $folderPanel.BorderThickness = New-Object System.Windows.Thickness 0; $folderPanel.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(150, 2, 12, 22)) }
 $folderPanel.Visibility = 'Collapsed'
 Place $folderPanel ($cx - $fpW / 2) ($cy - $fpH / 2)
 $folderPanel.RenderTransformOrigin = New-Object System.Windows.Point 0.5, 0.5
 $fpScale = New-Object System.Windows.Media.ScaleTransform 1, 1; $folderPanel.RenderTransform = $fpScale
+if ($scene) { $fpSlab = Add-Slab $folderPanel }
 
 $fpDock = New-Object System.Windows.Controls.DockPanel
 $fpDock.Margin = New-Object System.Windows.Thickness (18 * $k), (12 * $k), (18 * $k), (14 * $k)
@@ -58,11 +60,11 @@ function New-FpButton([string]$label, [string]$tip) {
   $b.Margin = New-Object System.Windows.Thickness 0, 0, (8 * $k), 0
   $b.BorderBrush = Brush 170; $b.BorderThickness = New-Object System.Windows.Thickness 1
   $b.CornerRadius = New-Object System.Windows.CornerRadius (3 * $k)
-  $b.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(140, 4, 26, 40))
+  $b.Background = Relief 100 22
   $b.Cursor = [System.Windows.Input.Cursors]::Hand; $b.ToolTip = $tip
   $t = Text $label (15 * $k) $white 'SemiBold'; $b.Child = $t
-  $b.Add_MouseEnter({ param($s) $s.BorderBrush = Brush 255 $hot; $s.Background = New-Object System.Windows.Media.SolidColorBrush (Col 70) })
-  $b.Add_MouseLeave({ param($s) $s.BorderBrush = Brush 170; $s.Background = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(140, 4, 26, 40)) })
+  $b.Add_MouseEnter({ param($s) $s.BorderBrush = Brush 255 $hot; $s.Background = Relief 190 60 })
+  $b.Add_MouseLeave({ param($s) $s.BorderBrush = Brush 170; $s.Background = Relief 100 22 })
   $b
 }
 $fpHead = New-Object System.Windows.Controls.DockPanel
@@ -116,8 +118,8 @@ function New-FolderTile($entry) {
   $t = New-Object System.Windows.Controls.Border
   $t.Width = $tw; $t.Height = $th; $t.Margin = New-Object System.Windows.Thickness (4 * $k)
   $t.CornerRadius = New-Object System.Windows.CornerRadius (4 * $k)
-  $t.BorderThickness = New-Object System.Windows.Thickness 1; $t.BorderBrush = [System.Windows.Media.Brushes]::Transparent
-  $t.Background = [System.Windows.Media.Brushes]::Transparent
+  $t.BorderThickness = New-Object System.Windows.Thickness 1, 1, 1, (4 * $k); $t.BorderBrush = Relief 150 45
+  $t.Background = Relief 58 12
   $t.Cursor = [System.Windows.Input.Cursors]::Hand; $t.Tag = $entry; $t.ToolTip = $entry.Name
   $sp = New-Object System.Windows.Controls.StackPanel; $sp.VerticalAlignment = 'Center'; $sp.HorizontalAlignment = 'Center'
   $img = if ($entry.Kind -eq 'file') { Get-FileIcon $entry.Path $false } else { $null }
@@ -127,15 +129,15 @@ function New-FolderTile($entry) {
   [void]$sp.Children.Add($lab)
   if ($entry.Note) { $n = Text $entry.Note (11 * $k) (Col 220); $n.HorizontalAlignment = 'Center'; [void]$sp.Children.Add($n) }
   $t.Child = $sp
-  $t.Add_MouseEnter({ param($s) $s.BorderBrush = Brush 230 $hot; $s.Background = New-Object System.Windows.Media.SolidColorBrush (Col 40) })
-  $t.Add_MouseLeave({ param($s) $s.BorderBrush = [System.Windows.Media.Brushes]::Transparent; $s.Background = [System.Windows.Media.Brushes]::Transparent })
+  $t.Add_MouseEnter({ param($s) $s.BorderBrush = Brush 230 $hot; $s.Background = Relief 130 40; $s.RenderTransform = New-Object System.Windows.Media.TranslateTransform 0, (-4 * $k) })
+  $t.Add_MouseLeave({ param($s) $s.BorderBrush = Relief 150 45; $s.Background = Relief 58 12; $s.RenderTransform = $null })
   $t.Add_MouseLeftButtonUp({ param($s, $e)
     $e.Handled = $true
     $en = $s.Tag
     if ($en.Kind -eq 'binitem') { $fpFoot.Text = "$($en.Name) is in the Recycle Bin. To put it back, use Open in Explorer and choose Restore."; return }
     if ($en.Kind -ne 'file') { Show-Folder $en.Path $true; return }
     if (Show-Preview $en) { return }
-    Open-InApp $en.Path $en.Name
+    if ($script:mate) { Use-Mate "file $($en.Path)" $s 0.75 { param($a) Open-InApp $a.Path $a.Name } $en } else { Open-InApp $en.Path $en.Name }
   })
   $t
 }
@@ -206,7 +208,9 @@ function Open-Folder([string]$path) {
   $script:folderOpen = $true
   $orbit.Visibility = 'Collapsed'; $unfold.Visibility = 'Collapsed'
   $folderPanel.Visibility = 'Visible'
-  $a = Anim 0.86 1 0.32; $fpScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $a); $fpScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $a)
+  if ($scene) { Set-ReactorOpen $true @(1.50, 1.43, 1.36, 0.80, 0.50); $folderPanel.UpdateLayout(); Open-Slab $folderPanel }
+  $a = $(if ($scene) { Anim 0.05 1 0.5 } else { Anim 0.86 1 0.32 }); $fpScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $a); $fpScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $a)
+  if ($scene) { foreach ($pr in 'ScaleX', 'ScaleY', 'ScaleZ') { $fpSlab.Size.BeginAnimation([System.Windows.Media.Media3D.ScaleTransform3D]::"${pr}Property", $a) } }
   $folderPanel.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Anim 0 1 0.25))
   $sub.Text = 'ESC OR ✕ TO CLOSE THE FOLDER'
 }
@@ -227,8 +231,8 @@ function Close-Folder {
   $script:folderOpen = $false
   Close-Preview
   $folderPanel.Visibility = 'Collapsed'; $fpWrap.Children.Clear()
-  if ($script:openGroup) { $unfold.Visibility = 'Visible'; $sub.Text = "$($script:openGroup.Name.ToUpper())  ·  CLICK THE CORE TO GO BACK" }
-  else { $orbit.Visibility = 'Visible'; $script:infoStamp = [DateTime]::MinValue; Update-Info }
+  if ($script:openGroup) { if ($scene) { Set-ReactorOpen $true (Atom-Reach $script:openGroup.Items.Count) }; $unfold.Visibility = 'Visible'; $sub.Text = "$($script:openGroup.Name.ToUpper())  ·  CLICK THE CORE TO GO BACK" }
+  else { if ($scene) { Set-ReactorOpen $false }; $orbit.Visibility = 'Visible'; $script:infoStamp = [DateTime]::MinValue; Update-Info }
 }
 
 # ---------- the viewer: pictures, text, videos and music, inside the panel ----------

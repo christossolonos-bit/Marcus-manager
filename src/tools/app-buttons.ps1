@@ -7,6 +7,8 @@
 #   {"id":2,"op":"list","hwnd":123,"max":150}                 that window's buttons, numbered from 1 (kept for press)
 #   {"id":3,"op":"press","n":4}                               press button 4 of the last list
 #   {"id":4,"op":"fill","n":7,"text":"hello"}                 put text in box 7 of the last list
+#   {"id":7,"op":"apps"}                                   the names in the Start menu
+#   {"id":6,"op":"close","hwnd":123}                        ask that window to close (the app may ask to save first)
 #   {"id":5,"op":"open","target":"Discord"}                   start a program, file, link or Start-menu app
 # Every answer: {"id":..,"ok":true,...} or {"id":..,"ok":false,"error":"..."}.
 $ErrorActionPreference = 'Stop'
@@ -152,6 +154,12 @@ function Set-Fill($n, $text) {
   'filled'
 }
 
+function Close-Window($hwnd) { # the same as its own X: an app with unsaved work asks first
+  $e = $AE::FromHandle([IntPtr][long]$hwnd); $p = $null
+  if (-not $e.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$p)) { throw "Windows can't close that one this way" }
+  $p.Close(); 'closed'
+}
+
 function Start-Target($target) {
   $t = [string]$target
   if ($t -match '^[a-z][a-z0-9+.-]*:' -or (Test-Path -LiteralPath $t)) { Start-Process $t; return $t }
@@ -176,6 +184,8 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       'texts' { $max = if ($m.max) { [int]$m.max } else { 200 }; Out-Line @{ id = $id; ok = $true; texts = @(Get-Texts $m.hwnd $max) } }
       'press' { Out-Line @{ id = $id; ok = $true; how = (Invoke-Press ([int]$m.n)) } }
       'fill' { Out-Line @{ id = $id; ok = $true; how = (Set-Fill ([int]$m.n) $m.text) } }
+      'apps' { Out-Line @{ id = $id; ok = $true; names = @(Get-StartApps | ForEach-Object { [string]$_.Name }) } }
+      'close' { Out-Line @{ id = $id; ok = $true; how = (Close-Window $m.hwnd) } }
       'open' { Out-Line @{ id = $id; ok = $true; opened = (Start-Target $m.target) } }
       default { throw "unknown op $($m.op)" }
     }

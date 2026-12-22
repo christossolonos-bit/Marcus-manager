@@ -55,7 +55,8 @@ function startTheme(dataDir) {
   // it closes by itself (and shows the desktop icons again) when this server ends
   launchApart(THEME, ['-ServerPid', String(process.pid), '-InfoFile', path.join(DIR, 'info.json'), '-GroupsFile', path.join(dataDir, 'desktop-groups.json'),
     '-Accent', process.env.WALLPAPER_COLOUR || '#00d8ff', '-ServerUrl', `http://127.0.0.1:${Number(process.env.PORT || 8790)}`,
-    '-WidgetsFile', path.join(dataDir, 'desktop-widgets.json')], true);
+    '-WidgetsFile', path.join(dataDir, 'desktop-widgets.json'), '-Centre', /reactor/i.test(process.env.WALLPAPER_CENTRE || '') ? 'reactor' : 'atom',
+    '-Robot', /^(off|false|0|no)$/i.test(process.env.ROBOT || '') ? 'off' : 'on', '-MateEvery', String(Number(process.env.ROBOT_EVERY_MIN) || 6)], true);
 }
 
 async function draw(timezone, picture) {

@@ -122,3 +122,12 @@ function restOf(original, tail) {
   const cut = String(original).slice(at);
   return cut.replace(/^[\s,.;:!-]+/, '').trim() || tail;
 }
+
+/** A yes or no to an approval card, said out loud or typed. */
+export function approvalWord(text) {
+  const t = text.trim().toLowerCase().replace(/[.!,]+$/, '');
+  if (/^(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|allow( it)?|approved?|fine|yes please|go for it)\b/.test(t)) return 'once';
+  if (/^(always|always allow)\b/.test(t)) return 'always';
+  if (/^(no|nope|nah|don'?t|do not|deny|stop|cancel|no thanks)\b/.test(t)) return 'deny';
+  return null;
+}

@@ -64,7 +64,7 @@ export function stopApps() { try { proc?.stdin.end(); proc?.kill(); } catch {} p
 const norm = (s) => String(s ?? '').toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim();
 // Store apps (Calculator, Settings) all run in ApplicationFrameHost: for them the window's title is the app's name.
 export const appName = (w) => (/^ApplicationFrameHost$/i.test(w.process ?? '') ? w.title : w.process);
-export async function windows() { return (await call('windows')).windows.filter((w) => !NOT_APPS.test(w.process ?? '') && w.title !== 'Program Manager'); }
+export async function windows() { return (await call('windows')).windows.filter((w) => !NOT_APPS.test(w.process ?? '') && !/^(Program Manager|Desktop theme|Theme (frame|mate))$/.test(w.title)); }
 /** The window of an app by its program or a word of its title ("discord", "brave", "settings"); none given: the top one. */
 async function findWindow(app, { timeoutMs = 0 } = {}) {
   const want = norm(app);
@@ -222,6 +222,54 @@ export async function pressFound({ win, pick: b, n }, fill) {
 /** An app's buttons, read quietly, and one of them pressed (for discord-share.js, which knows the steps itself). */
 export async function listButtons(app) { return listFor(await findWindow(app), 400); }
 export async function pressButton(b) { const r = await call('press', { n: b.n }); await sleep(500); return r.how; }
+
+/**
+ * The window that would be closed for this name (nothing is closed yet). Only the app itself counts (its program, or
+ * its own name at the end of the title): a browser showing YouTube is not "YouTube", or all its tabs would go.
+ */
+export async function windowOf(app) {
+  const want = norm(app).replace(/ (app|application|program|window)$/, '');
+  if (!want) throw new Error('say which app to close');
+  const list = await windows();
+  const own = (w) => norm(String(w.title).replace(/[\u200b-\u200f]/g, '').split(/\s[-\u2013\u2014|]\s/).pop());
+  const hit = list.find((w) => norm(w.process) === want) ?? list.find((w) => own(w) === want) ?? list.find((w) => ` ${own(w)} `.includes(` ${want} `) || norm(w.process).startsWith(want));
+  if (hit) return hit;
+  const tab = list.find((w) => norm(w.title).includes(want));
+  throw new Error(`no app called "${app}" is open${tab ? ` ("${tab.title.slice(0, 60)}" is a page or file inside ${appName(tab)}; closing that would close all of ${appName(tab)})` : ''} (open: ${[...new Set(list.map(appName))].slice(0, 10).join(', ') || 'none'})`);
+}
+/** The Start-menu app that plainly has this name, or ''. */
+export async function startApp(name) {
+  const want = norm(name); if (want.length < 3) return '';
+  startNames ||= (await call('apps')).names; setTimeout(() => { startNames = null; }, 600_000).unref();
+  const list = startNames.filter((n) => !/uninstall|read ?me|\bhelp\b|website|documentation|release notes/i.test(n));
+  return list.find((n) => norm(n) === want) ?? list.filter((n) => norm(n).startsWith(`${want} `)).sort((a, b) => a.length - b.length)[0]
+    ?? (want.length > 3 ? list.filter((n) => ` ${norm(n)} `.includes(` ${want} `)).sort((a, b) => a.length - b.length)[0] : undefined) ?? '';
+}
+let startNames = null;
+
+const ORDER = /^(?:(?:hey|ok|okay|hi|right|now)\b[\s,]*)?(?:\w+,\s*)?(?:(?:can|could|would|will) you\s+|please\s+|i want you to\s+|go ahead and\s+)*(open(?: up)?|start(?: up)?|launch|close(?: down)?|quit|exit|shut)\s+(?:(?:the|my|up)\s+)*(.{2,40}?)(?:\s+(?:for me|please|now|again))*[.!?\s]*$/i;
+/**
+ * "open Spotify", "close Notepad": Chris plainly names an app, so the server does it itself before the model answers
+ * (models said it was done, or not possible, without trying). { action, app } or null when it isn't clearly an app.
+ */
+export async function appToDo(text, who = '') {
+  let said = String(text || '').trim();
+  if (who) said = said.replace(new RegExp(`^(?:hey |ok |okay )?${who.replace(/[^\p{L}\p{N} ]/gu, '.')}[\\s,.!]+`, 'iu'), '');
+  const m = ORDER.exec(said);
+  if (!m || process.platform !== 'win32') return null;
+  const app = m[2].replace(/\s+(app|application|program|window)$/i, '').trim();
+  if (/\b(and|then|browser|tabs?|files?|folders?|it|this|that)\b/i.test(app)) return null;
+  try {
+    if (/^(open|start|launch)/i.test(m[1])) { const name = await startApp(app); return name ? { action: 'open', app: name } : null; }
+    await windowOf(app); return { action: 'close', app };
+  } catch { return null; }
+}
+/** Closes a window the way its own X does, and looks whether it is really gone. */
+export async function closeApp(win) {
+  await call('close', { hwnd: win.hwnd });
+  for (let i = 0; i < 6; i++) { await sleep(400); if (!(await windows()).some((w) => w.hwnd === win.hwnd)) return true; }
+  return false;
+}
 
 export async function openApp(target) {
   const { opened, win } = await doOpen(target);

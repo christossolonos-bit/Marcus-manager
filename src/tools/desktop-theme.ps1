@@ -11,9 +11,10 @@
 #   desktop-theme.ps1 -ServerPid 1234 -InfoFile data\wallpaper\info.json -GroupsFile data\desktop-groups.json
 #                     -ServerUrl http://127.0.0.1:8790 -WidgetsFile data\desktop-widgets.json
 param([int]$ServerPid = 0, [string]$InfoFile = '', [string]$GroupsFile = '', [string]$Accent = '#00d8ff',
-  [string]$ServerUrl = '', [string]$WidgetsFile = '',
+  [string]$ServerUrl = '', [string]$WidgetsFile = '', [string]$Centre = 'atom', # or reactor: the 3D arc reactor
+  [string]$Robot = 'on', [double]$MateEvery = 6, # the little robot (desktop-mate.ps1): off, or how many minutes between visits (about)
   # testing: save a picture of the theme itself (nothing else on the screen), then close
-  [string]$Snapshot = '', [string]$SnapshotGroup = '', [string]$SnapshotFolder = '', [string]$SnapshotSay = '', [int]$SnapshotWait = 4, [int]$SnapshotSayWait = 40, [string]$SnapshotClick = '', [string]$SnapshotLive = '', [string]$TestOpen = '', [switch]$KeepIcons)
+  [string]$Snapshot = '', [string]$SnapshotGroup = '', [string]$SnapshotFolder = '', [string]$SnapshotSay = '', [int]$SnapshotWait = 4, [int]$SnapshotSayWait = 40, [string]$SnapshotClick = '', [string]$SnapshotLive = '', [string]$TestOpen = '', [string]$SnapshotEye = '', [string]$SnapshotHover = '', [switch]$KeepIcons)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Drawing
 . (Join-Path $PSScriptRoot 'native.ps1')
@@ -148,6 +149,12 @@ function Text($s, $size, $color, $weight = 'Normal', $spacing = 0) {
   $t.IsHitTestVisible = $false
   $t
 }
+# drawn relief for the small things on the panels (buttons, bars, title bars): light from above, dark below
+function Relief([int]$top, [int]$bottom, $c = $ac) {
+  $b = New-Object System.Windows.Media.LinearGradientBrush; $b.StartPoint = New-Object System.Windows.Point 0, 0; $b.EndPoint = New-Object System.Windows.Point 0, 1
+  foreach ($s in @(0, $top), @(0.45, [int](($top + 2 * $bottom) / 3)), @(1, $bottom)) { $b.GradientStops.Add((New-Object System.Windows.Media.GradientStop (Col $s[1] $c), $s[0])) }
+  $b.Freeze(); $b
+}
 function Place($el, $x, $y) { [System.Windows.Controls.Canvas]::SetLeft($el, $x); [System.Windows.Controls.Canvas]::SetTop($el, $y) }
 function Glow($el, $radius = 18, $alpha = 220) { $fx = New-Object System.Windows.Media.Effects.DropShadowEffect; $fx.Color = $ac; $fx.BlurRadius = $radius; $fx.ShadowDepth = 0; $fx.Opacity = $alpha / 255.0; $el.Effect = $fx }
 
@@ -196,16 +203,22 @@ $mask.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.W
 $gridRect.OpacityMask = $mask
 [void]$root.Children.Add($gridRect)
 
-# the arc reactor in 3D; if it can't be built, or the graphics card can't draw 3D, the flat rings take its place
+# the atom (or the arc reactor) in 3D; if it can't be built, or the graphics card can't draw 3D, the flat rings take its place
 $R = 300 * $k
 $reactor = $null
 if (([System.Windows.Media.RenderCapability]::Tier -shr 16) -ge 1) {
-  try { . (Join-Path $PSScriptRoot 'desktop-reactor.ps1'); $reactor = New-Reactor } catch { $reactor = $null; if ($Snapshot) { Write-Host "reactor: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)" } }
+  try { . (Join-Path $PSScriptRoot 'desktop-reactor.ps1'); $reactor = $(if ($Centre -eq 'reactor') { $script:atom = $null; New-Reactor } else { . (Join-Path $PSScriptRoot 'desktop-atom.ps1'); New-Atom }) } catch { $reactor = $null; if ($Snapshot) { Write-Host "reactor: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)" } }
+}
+# everything else in 3D too (desktop-scene.ps1); without it the flat shapes are drawn as before
+$scene = $null
+if ($reactor) {
+  try { . (Join-Path $PSScriptRoot 'desktop-scene.ps1'); $scene = New-Scene } catch { $scene = $null; if ($Snapshot) { Write-Host "scene: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)" } }
+  if ($scene) { $gridRect.Visibility = 'Collapsed'; [void]$root.Children.Add($scene.Back) }
 }
 # the turning rings
 $ringSpecs = @(@(1.30, 1, 50, $null, 0), @(1.22, 1.2, 90, @(40, 6, 4, 6), 220), @(1.06, 1, 60, $null, 0), @(1.0, 2, 130, @(1, 3), -160), @(0.82, 9, 120, @(18, 10), 90), @(0.62, 1, 110, $null, 0), @(0.50, 14, 80, @(4, 2.5), -60), @(0.44, 3, 190, @(2, 5), 40), @(0.36, 1.5, 160, $null, 0))
 foreach ($spec in $ringSpecs) {
-  if ($reactor -and $spec[0] -lt 1) { continue } # the reactor is there
+  if ($scene -or ($reactor -and $spec[0] -lt 1)) { continue } # the reactor and the 3D hoops are there
   $e = Ring ($R * $spec[0]) ($spec[1] * $k) $spec[2] $spec[3]
   [void]$root.Children.Add($e)
   if ($spec[4]) { Spin $e $spec[4] }
@@ -214,9 +227,11 @@ if ($reactor) {
   # a wide glow on the wall behind it
   $halo = New-Object System.Windows.Shapes.Ellipse; $halo.Width = 3.1 * $R; $halo.Height = $halo.Width; $halo.IsHitTestVisible = $false
   $hb = New-Object System.Windows.Media.RadialGradientBrush
-  foreach ($s in @(0, 120), @(0.55, 95), @(0.68, 44), @(1, 0)) { $hb.GradientStops.Add((New-Object System.Windows.Media.GradientStop (Col $s[1]), $s[0])) }
+  foreach ($s in $(if ($script:atom) { @(0, 74), @(0.3, 44), @(0.62, 26), @(1, 0) } else { @(0, 120), @(0.55, 95), @(0.68, 44), @(1, 0) })) { $hb.GradientStops.Add((New-Object System.Windows.Media.GradientStop (Col $s[1]), $s[0])) }
   $hb.Freeze(); $halo.Fill = $hb; Place $halo ($cx - $halo.Width / 2) ($cy - $halo.Height / 2)
   [void]$root.Children.Add($halo); [void]$root.Children.Add($reactor)
+  if ($scene) { [void]$root.Children.Add($scene.Front) }
+  if ($script:atom) { foreach ($g in $script:atom.Orbits) { Rock-Atom $g } }
   Start-ReactorSway; Set-ReactorBusy $false; Start-ReactorMouse
 }
 # the core: a soft glow that breathes (over the reactor's own core; also what you click to fold things back)
@@ -233,6 +248,7 @@ $coreGlow.Fill = $cg; if ($reactor) { $coreGlow.Opacity = 0.35 }
 $core.Children.Add($coreGlow) | Out-Null
 $core.Cursor = [System.Windows.Input.Cursors]::Hand
 $core.Background = [System.Windows.Media.Brushes]::Transparent
+if ($scene) { $room2 = New-Object System.Windows.Shapes.Ellipse; $room2.Fill = [System.Windows.Media.Brushes]::Transparent; $room2.Margin = New-Object System.Windows.Thickness (-45 * $k); [void]$core.Children.Add($room2) } # the open core leans: still the core when you click it
 $breath = New-Object System.Windows.Media.ScaleTransform 1, 1
 $core.RenderTransformOrigin = New-Object System.Windows.Point 0.5, 0.5; $core.RenderTransform = $breath
 $ba = Anim 0.94 1.06 2.6 $true; $ba.AutoReverse = $true
@@ -244,6 +260,7 @@ $title = Text 'MARCUS' (78 * $k) $white 'Bold'
 $title.TextAlignment = 'Center'; $title.Width = $W; Place $title 0 ($cy + $R * 1.36)
 Glow $title 24 160
 [void]$root.Children.Add($title)
+if ($scene) { $title.Visibility = 'Collapsed'; [void]$root.Children.Add($script:titleFront); Set-SceneTitle $title.Text }
 $sub = Text 'SYSTEMS ONLINE' (20 * $k) (Col 210) 'Normal'
 $sub.TextAlignment = 'Center'; $sub.Width = $W; Place $sub 0 ($cy + $R * 1.36 + 100 * $k)
 [void]$root.Children.Add($sub)
@@ -274,10 +291,10 @@ function Fill-Panel($sp, $titleText, $rows) {
     [void]$sp.Children.Add($line)
     $pct = 0.0
     if ($p.Count -gt 2 -and [double]::TryParse($p[2], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$pct)) {
-      $bar = New-Object System.Windows.Controls.Grid; $bar.Height = 5 * $k; $bar.Margin = New-Object System.Windows.Thickness 0, (5 * $k), 0, (4 * $k)
-      $bar.Background = Brush 45
+      $bar = New-Object System.Windows.Controls.Grid; $bar.Height = 8 * $k; $bar.Margin = New-Object System.Windows.Thickness 0, (5 * $k), 0, (4 * $k)
+      $bar.Background = Relief 18 80
       $fillCol = if ($pct -ge 90) { [System.Windows.Media.Color]::FromRgb(255, 90, 90) } elseif ($pct -ge 75) { [System.Windows.Media.Color]::FromRgb(255, 190, 70) } else { $ac }
-      $f = New-Object System.Windows.Shapes.Rectangle; $f.Fill = (New-Object System.Windows.Media.SolidColorBrush $fillCol); $f.HorizontalAlignment = 'Left'
+      $f = New-Object System.Windows.Shapes.Rectangle; $f.RadiusX = 4 * $k; $f.RadiusY = 4 * $k; $f.Fill = Bands @(@(0, (Mix $fillCol $white 0.25)), @(0.3, (Mix $fillCol $white 0.75)), @(0.55, $fillCol), @(1, (Mix $fillCol ([System.Windows.Media.Colors]::Black) 0.6))) $false; $f.HorizontalAlignment = 'Left'
       $f.Width = 352 * $k * [Math]::Max(0, [Math]::Min(100, $pct)) / 100
       [void]$bar.Children.Add($f); [void]$sp.Children.Add($bar)
     }
@@ -291,7 +308,7 @@ function Update-Info {
   $script:infoStamp = $stamp
   try {
     $i = Get-Content -LiteralPath $InfoFile -Raw -Encoding UTF8 | ConvertFrom-Json
-    $title.Text = ([string]$i.title).ToUpper()
+    $title.Text = ([string]$i.title).ToUpper(); if ($scene) { Set-SceneTitle $title.Text }
     if (-not $script:openGroup) { $sub.Text = ([string]$i.subtitle).ToUpper() }
     Fill-Panel $leftPanel '' @($i.left.rows)
     if ($rightPanel) { Fill-Panel $rightPanel '' @($i.right.rows) }
@@ -302,29 +319,31 @@ function Update-Info {
 $orbit = New-Object System.Windows.Controls.Canvas       # the groups
 $unfold = New-Object System.Windows.Controls.Canvas      # an open group's apps
 [void]$root.Children.Add($orbit); [void]$root.Children.Add($unfold)
+if ($scene) { Link-Scene }
 $script:openGroup = $null
 
 function New-Node($label, $count, $size) {
   # a round node: a ring, a turning arc, the name and a count
   $g = New-Object System.Windows.Controls.Grid
   $g.Width = $size; $g.Height = $size; $g.Cursor = [System.Windows.Input.Cursors]::Hand
+  if ($scene) { $g.Background = [System.Windows.Media.Brushes]::Transparent; $g.Clip = New-Object System.Windows.Media.EllipseGeometry (New-Object System.Windows.Point ($size / 2), ($size / 2)), ($size / 2), ($size / 2) }
   $disc = New-Object System.Windows.Shapes.Ellipse
   $disc.Fill = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(170, 3, 18, 30))
   $disc.Stroke = Brush 170; $disc.StrokeThickness = 1.5 * $k
-  [void]$g.Children.Add($disc)
+  if (-not $scene) { [void]$g.Children.Add($disc) }
   $arc = New-Object System.Windows.Shapes.Ellipse
   $arc.Margin = New-Object System.Windows.Thickness (-7 * $k)
   $arc.Stroke = Brush 230 $hot; $arc.StrokeThickness = 3 * $k
   $arc.StrokeDashArray = New-Object System.Windows.Media.DoubleCollection (,[double[]]@(6, 30))
   $arc.RenderTransformOrigin = New-Object System.Windows.Point 0.5, 0.5
-  [void]$g.Children.Add($arc)
-  Spin $arc (14 + (Get-Random -Maximum 10))
+  if (-not $scene) { [void]$g.Children.Add($arc); Spin $arc (14 + (Get-Random -Maximum 10)) }
   $sp = New-Object System.Windows.Controls.StackPanel; $sp.VerticalAlignment = 'Center'; $sp.HorizontalAlignment = 'Center'
   $t = Text $label.ToUpper() (15.5 * $k) $white 'Bold'; $t.HorizontalAlignment = 'Center'; $t.TextAlignment = 'Center'; $t.TextWrapping = 'Wrap'; $t.MaxWidth = $size * 0.8
   [void]$sp.Children.Add($t)
   if ($count -ne $null) { $c = Text "$count" (13 * $k) (Col 220); $c.HorizontalAlignment = 'Center'; [void]$sp.Children.Add($c) }
   [void]$g.Children.Add($sp)
   $g.RenderTransformOrigin = New-Object System.Windows.Point 0.5, 0.5
+  if ($scene) { return $g } # Show-Orbit puts it on a 3D pod
   $st = New-Object System.Windows.Media.ScaleTransform 1, 1; $g.RenderTransform = $st
   $g.Add_MouseEnter({ param($s) $t = $s.RenderTransform; $a = Anim $t.ScaleX 1.12 0.18; $t.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $a); $t.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $a); Glow $s 30 255 })
   $g.Add_MouseLeave({ param($s) $t = $s.RenderTransform; $a = Anim $t.ScaleX 1.0 0.25; $t.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $a); $t.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $a); $s.Effect = $null })
@@ -332,9 +351,9 @@ function New-Node($label, $count, $size) {
 }
 
 function Show-Orbit {
-  $orbit.Children.Clear()
+  $orbit.Children.Clear(); if ($scene) { Clear-Pieces $script:orbit3d }
   $n = $groups.Count; if (-not $n) { return }
-  $size = 128 * $k; $rad = $R * 1.13
+  $size = $(if ($scene) { 118 } else { 128 }) * $k; $rad = $R * $(if ($scene) { 1.10 } else { 1.13 })
   for ($i = 0; $i -lt $n; $i++) {
     $angle = -90 + 360.0 * $i / $n
     $x = $cx + [Math]::Cos($angle * [Math]::PI / 180) * $rad - $size / 2
@@ -342,9 +361,17 @@ function Show-Orbit {
     $node = New-Node $groups[$i].Name $groups[$i].Items.Count $size
     $node.Tag = $groups[$i]
     Place $node $x $y
+    if ($scene) {
+      $pc = New-PodPiece $node ($x + $size / 2) ($y + $size / 2) $size $groups[$i].Name $i
+      $tg = New-Object System.Windows.Media.TransformGroup; $tg.Children.Add($pc.St); $tg.Children.Add($pc.Tt); $node.RenderTransform = $tg
+      $node.Resources['piece'] = $pc
+      $node.Add_MouseEnter({ param($s) Raise-Piece $s.Resources['piece'] 90 $true }); $node.Add_MouseLeave({ param($s) Raise-Piece $s.Resources['piece'] 0 $false })
+      # it grows out of the track
+      foreach ($pr in 'ScaleX', 'ScaleY', 'ScaleZ') { $pc.Size.BeginAnimation([System.Windows.Media.Media3D.ScaleTransform3D]::"${pr}Property", (Anim 0.01 1 0.45 $false (0.05 * $i))) }
+    }
     $node.Opacity = 0
     $node.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Anim 0 1 0.5 $false (0.05 * $i)))
-    $node.Add_MouseLeftButtonUp({ param($s, $e) Open-Group $s.Tag; $e.Handled = $true })
+    $node.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; if ($script:mate) { Use-Mate "group $($s.Tag.Name)" $s 0.5 { param($a) Choose-Group $a } $s } else { Choose-Group $s } })
     [void]$orbit.Children.Add($node)
   }
   $orbit.Visibility = 'Visible'
@@ -362,11 +389,24 @@ function Start-Item($item, $scale) {
 }
 . (Join-Path $PSScriptRoot 'desktop-folders.ps1')   # Open-Folder: a folder's contents, inside the theme
 . (Join-Path $PSScriptRoot 'desktop-frames.ps1')    # Open-InApp: starts an app and frames its window in the theme
+if ($scene) { . (Join-Path $PSScriptRoot 'desktop-mate.ps1') } # the little robot
 
+# in 3D the pod flies apart first, then its apps come out of the open reactor
+$script:choosing = $null
+function Choose-Group($node) {
+  if (-not $scene) { Open-Group $node.Tag; return }
+  if ($script:choosing) { return }
+  $script:choosing = $node.Tag; Burst-Pods $node
+  $later = New-Object System.Windows.Threading.DispatcherTimer; $later.Interval = [TimeSpan]::FromMilliseconds(260)
+  $later.Add_Tick({ param($s) $s.Stop(); $g = $script:choosing; $script:choosing = $null; if ($g) { Open-Group $g } })
+  $later.Start()
+}
 function Open-Group($g) {
+  if ($scene) { Tell-Mate 'open' }
+  if ($scene -and -not $script:atom.Open) { Set-ReactorOpen $true (Atom-Reach $g.Items.Count) }
   $script:openGroup = $g
   $orbit.Visibility = 'Collapsed'
-  $unfold.Children.Clear()
+  $unfold.Children.Clear(); if ($scene) { Clear-Pieces $script:tiles3d }
   $sub.Text = "$($g.Name.ToUpper())  ·  CLICK THE CORE TO GO BACK"
   $list = @($g.Items); $n = $list.Count
   # one ring for a few, two rings for more
@@ -386,6 +426,7 @@ function Open-Group($g) {
       $hex.Points = [System.Windows.Media.PointCollection]::Parse("$($c+$m),$m $($cell-$c-$m),$m $($cell-$m),$($c+$m) $($cell-$m),$($cell-$c-$m) $($cell-$c-$m),$($cell-$m) $($c+$m),$($cell-$m) $m,$($cell-$c-$m) $m,$($c+$m)")
       $hex.Fill = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.Color]::FromArgb(185, 3, 18, 30))
       $hex.Stroke = Brush 190; $hex.StrokeThickness = 1.3 * $k
+      if ($scene) { $hex.Fill = [System.Windows.Media.Brushes]::Transparent; $hex.StrokeThickness = 0 } # the metal is the 3D tile; this is what you click
       [void]$tile.Children.Add($hex)
       $sp = New-Object System.Windows.Controls.StackPanel; $sp.VerticalAlignment = 'Center'; $sp.HorizontalAlignment = 'Center'
       $img = Get-Icon $item
@@ -404,11 +445,21 @@ function Open-Group($g) {
       $tt.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, (Anim $tt.Y 0 0.45 $false $d))
       $st.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, (Anim 0.2 1 0.45 $false $d))
       $st.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, (Anim 0.2 1 0.45 $false $d))
+      if ($scene) {
+        $pc = New-TilePiece $tile ($x + $cell / 2) ($y + $cell / 2) $cell; $tile.Resources['piece'] = $pc
+        $tg.Children.Add($pc.St); $tg.Children.Add($pc.Tt)
+        # the metal takes the same way out, turning over as it goes; the words come when it faces you
+        $pc.Move.BeginAnimation([System.Windows.Media.Media3D.TranslateTransform3D]::OffsetXProperty, (Anim 0 $pc.X 0.45 $false $d)); $pc.Move.BeginAnimation([System.Windows.Media.Media3D.TranslateTransform3D]::OffsetYProperty, (Anim (Wy $cy) $pc.Y 0.45 $false $d))
+        $pc.Flip.BeginAnimation($axisAngle, (Anim -200 0 0.6 $false $d))
+        foreach ($pr in 'ScaleX', 'ScaleY', 'ScaleZ') { $pc.Size.BeginAnimation([System.Windows.Media.Media3D.ScaleTransform3D]::"${pr}Property", (Anim 0.01 1 0.45 $false $d)) }
+        $d += 0.32
+      }
       $tile.Opacity = 0; $tile.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Anim 0 1 0.3 $false $d))
       Place $tile $x $y
-      $tile.Add_MouseEnter({ param($s) $s.Children[0].Stroke = Brush 255 $hot; Glow $s 26 255 })
-      $tile.Add_MouseLeave({ param($s) $s.Children[0].Stroke = Brush 190; $s.Effect = $null })
-      $tile.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; Start-Item $s.Tag $s.RenderTransform.Children[0] })
+      if ($scene) { $tile.Add_MouseEnter({ param($s) Raise-Piece $s.Resources['piece'] 110 $true }); $tile.Add_MouseLeave({ param($s) Raise-Piece $s.Resources['piece'] 0 $false }) }
+      else { $tile.Add_MouseEnter({ param($s) $s.Children[0].Stroke = Brush 255 $hot; Glow $s 26 255 })
+      $tile.Add_MouseLeave({ param($s) $s.Children[0].Stroke = Brush 190; $s.Effect = $null }) }
+      $tile.Add_MouseLeftButtonUp({ param($s, $e) $e.Handled = $true; if ($script:mate) { Use-Mate "item $($s.Tag.Name)" $s 0.75 { param($a) Start-Item $a.Tag $a.RenderTransform.Children[0] } $s } else { Start-Item $s.Tag $s.RenderTransform.Children[0] } })
       [void]$unfold.Children.Add($tile)
     }
   }
@@ -417,8 +468,8 @@ function Open-Group($g) {
 
 function Close-Group {
   if (-not $script:openGroup) { return }
-  $script:openGroup = $null
-  $unfold.Children.Clear(); $unfold.Visibility = 'Collapsed'
+  $script:openGroup = $null; if ($scene) { Set-ReactorOpen $false }
+  $unfold.Children.Clear(); $unfold.Visibility = 'Collapsed'; if ($scene) { Clear-Pieces $script:tiles3d }
   $script:infoStamp = [DateTime]::MinValue; Update-Info
   if ($sub.Text -like '*CLICK THE CORE*') { $sub.Text = 'SYSTEMS ONLINE' }
   Show-Orbit
@@ -450,7 +501,7 @@ $win.Add_SourceInitialized({
   })
 })
 $win.Add_StateChanged({ if ($win.WindowState -ne 'Normal') { $win.WindowState = 'Normal' } })
-$win.Add_Closed({ Show-DesktopIcons $true })
+$win.Add_Closed({ Show-DesktopIcons $true; if ($script:mate) { $script:mateTimer.Stop(); try { $script:mate.Win.Close() } catch { } } })
 
 # every 2 s: fresh panels, and close when the assistant has stopped
 $timer = New-Object System.Windows.Threading.DispatcherTimer
@@ -466,6 +517,7 @@ Update-Info
 Start-Widgets
 if (-not $KeepIcons) { Show-DesktopIcons $false }
 $timer.Start()
+if ($scene -and $Robot -ne 'off') { try { New-Mate } catch { $script:mate = $null; if ($Snapshot) { Write-Host "robot: $($_.Exception.Message) $($_.InvocationInfo.PositionMessage)" } } }
 # once it is up: a still of the reactor, for the wallpaper underneath (wallpaper.ps1 draws it in)
 if ($reactor -and $InfoFile) {
   $still = New-Object System.Windows.Threading.DispatcherTimer; $still.Interval = [TimeSpan]::FromSeconds(2.5)
@@ -477,7 +529,7 @@ if ($TestOpen) { $to = New-Object System.Windows.Threading.DispatcherTimer; $to.
 if ($Snapshot) {
   $snap = New-Object System.Windows.Threading.DispatcherTimer; $snap.Interval = [TimeSpan]::FromSeconds($SnapshotWait); $script:snapStep = 0
   $snap.Add_Tick({
-    if ($SnapshotGroup -and $script:snapStep -eq 0) { $script:snapStep = 1; $g = $groups | Where-Object Name -eq $SnapshotGroup | Select-Object -First 1; if ($g) { Open-Group $g }; return }
+    if ($SnapshotGroup -and $script:snapStep -eq 0) { $script:snapStep = 1; $g = $groups | Where-Object Name -eq $SnapshotGroup | Select-Object -First 1; if ($g) { $nd = @($orbit.Children) | Where-Object { $_.Tag -eq $g } | Select-Object -First 1; Choose-Group $nd }; return }
     if ($SnapshotFolder -and $script:snapStep -eq 0) { $script:snapStep = 1; Open-Folder $SnapshotFolder; return }
     if ($SnapshotLive -and $script:snapStep -eq 0) { $script:snapStep = 1; $pl = $SnapshotLive.Split('|'); $q.Enqueue('ev|' + (@{ type = 'live'; agentId = $pl[0]; state = $pl[1]; text = $pl[2]; since = [DateTime]::UtcNow.AddSeconds(-14).ToString('o') } | ConvertTo-Json -Compress)); return }
     if ($SnapshotSay -and $script:snapStep -eq 0) { $script:snapStep = 1; $inputBox.Text = $SnapshotSay; Send-Chat; $snap.Interval = [TimeSpan]::FromSeconds($SnapshotSayWait); return }
@@ -487,6 +539,13 @@ if ($Snapshot) {
       $tile = @($unfold.Children) + @($fpWrap.Children) | Where-Object { $_.Tag.Name -eq $SnapshotClick } | Select-Object -First 1
       if ($tile) { $ev = New-Object System.Windows.Input.MouseButtonEventArgs ([System.Windows.Input.Mouse]::PrimaryDevice), 0, ([System.Windows.Input.MouseButton]::Left); $ev.RoutedEvent = [System.Windows.UIElement]::MouseLeftButtonUpEvent; $tile.RaiseEvent($ev) }
       return
+    }
+    if ($scene -and ($SnapshotEye -or $SnapshotHover) -and $script:snapStep -lt 9) { # testing: as if the mouse were there
+      $script:snapStep = 9
+      if ($SnapshotEye) { $pe = $SnapshotEye.Split(','); $script:eyeTX = [double]$pe[0] * $W * 0.275; $script:eyeTY = [double]$pe[1] * $H * 0.275 + ($H / 2 - $cy) }
+      $hit = @($unfold.Children) + @($orbit.Children) | Where-Object { $_.Tag.Name -eq $SnapshotHover } | Select-Object -First 1
+      if ($hit) { Raise-Piece $hit.Resources['piece'] 100 $true }
+      $script:sceneTimer.Start(); return
     }
     $snap.Stop()
     $dpi = [System.Windows.Media.VisualTreeHelper]::GetDpi($win)

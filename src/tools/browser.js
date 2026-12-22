@@ -412,6 +412,17 @@ export async function markItem(n) {
   }, Number(n), `p${Date.now().toString(36)}`);
 }
 
+/** Where item n is on Chris's screen: [x, y, w, h] in screen pixels (for the robot), or null. */
+export async function onScreen(n, pick) {
+  return evaluate((num, tag) => {
+    const e = document.querySelector(`[data-ai-pick="${tag}"]`) || document.querySelector(`[data-ai-n="${num}"]`);
+    if (!e || document.hidden) return null;
+    e.scrollIntoView({ block: 'center', inline: 'center' });
+    const r = e.getBoundingClientRect(), side = (outerWidth - innerWidth) / 2, z = devicePixelRatio;
+    return [(screenX + side + r.left) * z, (screenY + outerHeight - innerHeight - side + r.top) * z, r.width * z, r.height * z].map(Math.round);
+  }, Number(n), pick || '');
+}
+
 // The chosen item, by its tag (or its number). Pages like YouTube reuse a box for another video while you wait, so
 // when it no longer says what it said (label), the item that does is used instead; none: null.
 const FIND = (num, pick, label) => {

@@ -42,6 +42,7 @@ function Open-InApp([string]$file, [string]$name, [string]$arguments = '') {
   } catch { $sub.Text = "COULD NOT OPEN $($name.ToUpper())"; return }
   $sub.Text = "OPENING $($name.ToUpper())"
   $script:pendingFrame = @{ Name = $name; Before = [Frames.Win]::GetForegroundWindow(); Until = [DateTime]::Now.AddSeconds(25); Started = [DateTime]::Now }
+  if ($script:mate) { Expect-Mate $name }
 }
 
 function New-FrameWindow([string]$name) {

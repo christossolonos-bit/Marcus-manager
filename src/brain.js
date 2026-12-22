@@ -11,6 +11,8 @@ import { takePlace } from './team.js';
 import * as actions from './actions.js';
 import { pickForPrompt, recall } from './memory.js';
 import { listRoutines, deleteRoutine, scheduleLabel } from './routines.js';
+import { robot } from './tools/robot.js';
+import { appToDo } from './tools/apps.js';
 import { getSpeed, youtubeState, youtubeKnown, tabs as browserTabs, look as browserLook, withBrowser, showWindow } from './tools/browser.js';
 import { pickItem } from './tools/pick.js';
 import { shareAsked } from './tools/discord-share.js';
@@ -212,7 +214,7 @@ const LOOK_ONLY = new Set(['end_voice_chat', 'hand_over_voice', 'recall', 'actio
 const ASKS_ITSELF = new Set(['web_routine', 'web_search', 'read_webpage', 'read_file', 'write_file', 'delete_file', 'set_reminder', 'look_at_screen', 'browser_open', 'browser_click', 'browser_type', 'browser_do']);
 function lookOnlyOrAsksItself(name, args) {
   if (LOOK_ONLY.has(name) || ASKS_ITSELF.has(name)) return true;
-  if (name === 'app') return ['windows', 'read', 'buttons', 'routines', 'open', 'press', 'fill', 'run'].includes(String(args.action || ''));
+  if (name === 'app') return ['windows', 'read', 'buttons', 'routines', 'open', 'close', 'press', 'fill', 'run'].includes(String(args.action || ''));
   return false;
 }
 function describeCall(name, a) {
@@ -597,7 +599,9 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   const goOn = !!before && (wantsBrowser(before.user) || /\b(browser|youtube|web ?site)\b/i.test(before.reply || ''));
   // the site he names, or the one he named just before if it was never opened
   const site = !direct || share ? null : siteToOpen(hisWords) || (goOn && !before.steps?.length ? siteToOpen(words(before.user)) : null);
-  const named = direct && !site && !share ? await namedItem(agent, hisWords) : null;
+  // an app he plainly names: "open Spotify", "close Notepad"
+  const app = direct && !site && !share && !agent.askFirst ? await appToDo(hisWords, agent.name) : null;
+  const named = direct && !site && !share && !app ? await namedItem(agent, hisWords) : null;
   const browser = from || routine ? !!browserAllowed : !!site || !!named || goOn || wantsBrowser(userText) || browsingUnderWay(agent)
     || ((ASKS_ABOUT_PAGE.test(userText) || PAGE_WORDS.test(userText)) && (await browserTabs().catch(() => [])).length > 0);
   const all = agent.main ? [...MEMORY_TOOLS, ...WORK_TOOLS, ...MAIN_TOOLS] : [...MEMORY_TOOLS, ...WORK_TOOLS];
@@ -623,8 +627,9 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // message, so the answer is about the real page, never from memory
   const early = [];
   let shownLine = '';
-  if (direct && !site && !named && wantsWindow(userText, agent)) {
+  if (direct && !site && !named && !app && wantsWindow(userText, agent)) {
     try {
+      robot('open', 'the browser');
       const w = await withBrowser(showWindow);
       shownLine = `[Done for you just now, before this reply: your browser window is on Chris's screen, in front of his other windows${w.launched ? ' (it was closed, so it opened)' : ''}${w.tab ? `, showing "${w.tab.title}" (${w.tab.url})` : ''}. Tell him in a few words that it is up on his screen. Don't say you were "already in the browser".]`;
       early.push('🪟 Showed the browser window'); onEvent?.({ type: 'note', text: early[0] });
@@ -672,10 +677,10 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
       messages.push(m); steps.push(m);
       return true;
     };
-    if (share || site || named) {
-      const tool = share ? 'discord_screen' : site ? 'browser_open' : 'browser_click';
+    if (share || site || app || named) {
+      const tool = share ? 'discord_screen' : site ? 'browser_open' : app ? 'app' : 'browser_click';
       onEvent?.({ type: 'working', tool });
-      const call = { id: `open_${Date.now()}`, type: 'function', function: { name: tool, arguments: JSON.stringify(share || site || { item: named.item }) } };
+      const call = { id: `open_${Date.now()}`, type: 'function', function: { name: tool, arguments: JSON.stringify(share || site || app || { item: named.item }) } };
       const { result, note } = await runTool(agent, call, ctx);
       const did = [{ role: 'assistant', content: '', tool_calls: [call] }, { role: 'tool', tool_call_id: call.id, content: result }];
       messages.push(...did); steps.push(...did);

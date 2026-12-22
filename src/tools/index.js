@@ -1,4 +1,5 @@
 // Work tools for every agent: web, files, reminders. Risky ones go through an approval card.
+import { robot } from './robot.js';
 import { checkStep } from '../decide.js';
 import { shareScreen } from './discord-share.js';
 import * as brr from './browser-routines.js';
@@ -89,10 +90,10 @@ export const WORK_TOOLS = [
     routine: { type: 'string' },
   }, ['routine']),
   fn('app', 'Work the apps on Chris\'s PC (Discord, Spotify, OBS, Settings, File Explorer, any program) by their buttons, like numbered items on a web page, without the mouse, keyboard or screenshots. Use it when Chris names an app and something to do in it: "open Discord" (open), "share my screen" / "open stream" (press "Share Your Screen"), "choose screen 1", "go live", "mute", "open the general channel". ' +
-    'windows: the open apps. read: the text an app shows (its display, labels, messages). open: start an app (its Start-menu name, a program, file or link) and list its buttons. buttons: the numbered list of what can be pressed in an app (app: its program or a word of its window title; find: words to narrow it). press: press, select, toggle or open one (app; target: the number from the last list, or the button\'s name or Chris\'s words for it); when it answers with choices, pick the one that fits his words and press again with the number, or ask him. fill: put text in a box (app; target; text); never a password box. do: several presses and fills in one go when you know the names (app; do: the steps), much faster than one at a time. ' +
+    'windows: the open apps. read: the text an app shows (its display, labels, messages). open: start an app (its Start-menu name, a program, file or link) and list its buttons. close: close an app\'s window (app), when Chris says "close Spotify". buttons: the numbered list of what can be pressed in an app (app: its program or a word of its window title; find: words to narrow it). press: press, select, toggle or open one (app; target: the number from the last list, or the button\'s name or Chris\'s words for it); when it answers with choices, pick the one that fits his words and press again with the number, or ask him. fill: put text in a box (app; target; text); never a password box. do: several presses and fills in one go when you know the names (app; do: the steps), much faster than one at a time. ' +
     'save: keep what was opened and pressed in the last 15 minutes as an app routine (name; steps: only the last N), e.g. "save that as go live". run: do a saved app routine (name). routines: list them. delete: remove one (name). ' +
     'Pressing something that sends, posts, calls, goes live, deletes or closes asks Chris on a card first. Your own browser window is better for websites: use the browser tools there.', {
-    action: { type: 'string', enum: ['windows', 'open', 'buttons', 'read', 'press', 'fill', 'do', 'save', 'run', 'routines', 'delete'] },
+    action: { type: 'string', enum: ['windows', 'open', 'close', 'buttons', 'read', 'press', 'fill', 'do', 'save', 'run', 'routines', 'delete'] },
     app: { type: 'string', description: 'open: its Start-menu name, program, file or link; others: its program (discord, spotify) or a word of its window title' },
     target: { type: 'string', description: 'press/fill: the number from the list, or the button\'s name (or Chris\'s words for it)' },
     text: { type: 'string', description: 'fill: the text to put in the box' },
@@ -561,7 +562,7 @@ export async function runWorkTool(agent, name, args, ctx) {
         // Chris wants to see what the agent is looking at: its first browser step in a reply puts the window in front
         // of his other windows; later steps bring it back if it was minimized. (Not when closing it.)
         if (!['browser_close', 'browser_close_tab', 'browser_show'].includes(name) && !(name === 'browser_tabs' && !(await br.tabs()).length)) {
-          try { if (ctx.browserShown) await br.keepOnScreen(); else { await br.showWindow(); ctx.browserShown = true; } } catch { /* the step itself will say */ }
+          try { if (ctx.browserShown) await br.keepOnScreen(); else { robot('open', 'the browser'); await br.showWindow(); ctx.browserShown = true; } } catch { /* the step itself will say */ }
         }
         return runBrowserTool(agent, name, args, ctx, log);
       });
@@ -703,9 +704,23 @@ async function runAppTool(agent, args, ctx, log) {
         if (!a.app) return { result: 'Error: open needs app (its Start-menu name, a program, file or link).' };
         const summary = `Open ${a.app} on your PC`;
         if (!await ask(summary, false)) return refused(summary, ctx);
+        await robot('open', a.app);
         const out = await apps.openApp(String(a.app));
         log(`Opened app: ${a.app}`, 'app');
         return { result: out, note: `🪟 Opened ${a.app}` };
+      }
+      case 'close': {
+        const win = await apps.windowOf(a.app), name = apps.appName(win);
+        const summary = `Close ${name}${win.title && win.title !== name ? ` ("${win.title.slice(0, 60)}")` : ''}`;
+        // his own words "close Spotify" are his OK; anything else asks him on a card
+        const said = plainWords(ctx.userText).toLowerCase();
+        const asked = ctx.direct && /\b(close|quit|exit|shut)\b/.test(said) && !/\b(don'?t|do not|never)\b/.test(said)
+          && [name, a.app].some((n) => String(n).toLowerCase().split(/[^\p{L}\p{N}]+/u).some((x) => x.length > 2 && new RegExp(`\\b${x}\\b`).test(said)));
+        if (!await ask(summary, !asked)) return refused(summary, ctx);
+        await robot('close', name, { hwnd: win.hwnd });
+        if (!await apps.closeApp(win)) return { result: `${name} is still open: it was asked to close, but it may be asking Chris something first (for example to save his work). Tell him to look at its window.`, note: `⚠️ ${name} is still open` };
+        log(`Closed app: ${name}`, 'app');
+        return { result: `Closed ${name}. Its window is gone.`, note: `🪟 Closed ${name}` };
       }
       case 'press': case 'fill': {
         if (!a.target && a.target !== 0) return { result: `Error: ${action} needs target (a number from the list, or the button's name).` };
@@ -726,6 +741,7 @@ async function runAppTool(agent, args, ctx, log) {
         const risky = action === 'fill' ? false : RISKY_WORDS.test(b.name || '') || APP_RISKY.test(b.name || '');
         const summary = action === 'fill' ? `Type "${String(a.text).slice(0, 60)}" into "${b.name || 'a box'}" in ${where}` : `Press "${b.name || `button ${found.n}`}" in ${where}`;
         if (!await ask(summary, risky)) { const r = refused(summary, ctx); ctx.appRefused = `${r.result}\nNo other button was pressed either.`; return r; }
+        if (b.box) await robot('press', b.name, { box: b.box, ms: 550 });
         const out = await apps.pressFound(found, action === 'fill' ? String(a.text) : undefined);
         log(out.done, 'app');
         return { result: out.text, note: `🪟 ${out.done.replace(/\.$/, '')}` };
@@ -779,7 +795,7 @@ async function runAppTool(agent, args, ctx, log) {
         return { result: out, note: `▶️ ${out.split('\n')[0]}` };
       }
       case 'delete': return { result: apps.deleteAppRoutine(a.name), note: `🗑️ App routine: ${a.name}` };
-      default: return { result: 'Error: action is windows, open, buttons, press, fill, do, save, run, routines or delete.' };
+      default: return { result: 'Error: action is windows, open, close, buttons, press, fill, do, save, run, routines or delete.' };
     }
   }
 }
@@ -839,6 +855,8 @@ async function runBrowserTool(agent, name, args, ctx, log) {
       const page = await br.look().catch(() => null);
       const summary = `Click "${label.slice(0, 60)}"${page ? ` on ${host(page.url)}` : ''}`;
       if (!await ok(summary, risky, risky ? 'This button may send, buy, submit or change something, so it needs your OK every time. You can watch the browser window.' : '')) return refused(summary, ctx);
+      const at = await br.onScreen(args.item, pick).catch(() => null);
+      if (at) await robot('press', label, { box: at, ms: 550 });
       let p = await br.click(args.item, { pick, label: i.label });
       // a send / post button: the site takes a moment to post and clear the box, so look again once it has
       if (risky) { await new Promise((r) => setTimeout(r, 2500)); p = await br.look().catch(() => p); }
@@ -922,6 +940,7 @@ async function runBrowserTool(agent, name, args, ctx, log) {
       return { result: pageResult(p, `Done ${done.length} of ${steps.length} steps:\n${done.join('\n') || '(none)'}${stopped ? `\n${stopped}` : ''}\n\n`), note: done.length > 1 ? `⚡ ${done.length} browser steps in one go` : null };
     }
     case 'browser_show': {
+      robot('open', 'the browser');
       const w = await br.showWindow();
       log('Browser window shown', 'browser');
       return { result: `Your browser window is now on Chris's screen, in front${w.launched ? ' (it was closed, so it opened with an empty tab)' : ''}${w.tab ? `, showing "${w.tab.title}" (${host(w.tab.url)})` : ''}. Tell him it is up.`, note: '🪟 Showed the browser window' };
@@ -943,6 +962,7 @@ async function runBrowserTool(agent, name, args, ctx, log) {
       return { result: `Closed the tab "${closed.title}". ${left.length ? `Still open: ${left.map((t) => `${t.title} (${host(t.url)})`).join(', ')}.` : 'That was the last tab, so the browser window has closed.'}`, note: `✖️ Closed tab: ${closed.title.slice(0, 50)}` };
     }
     case 'browser_close': {
+      if ((await br.tabs()).length) await robot('close', 'browser');
       const was = await br.closeBrowser();
       if (was) log('Browser window closed', 'browser');
       return { result: was ? 'The browser window is closed.' : 'The browser window was already closed.', note: was ? '✖️ Closed the browser' : null };

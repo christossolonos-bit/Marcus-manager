@@ -1,5 +1,5 @@
 // Live assistant page: streaming chat, voice in/out with interruption, camera/screen/photo vision.
-import { isGoodbye, handOver, replyIsGoodbye } from './voicechat.js';
+import { isGoodbye, handOver, replyIsGoodbye, approvalWord } from './voicechat.js';
 const $ = (id) => document.getElementById(id);
 const els = {
   name: $('name'), status: $('status'), orb: $('orb'), messages: $('messages'), input: $('input'),
@@ -139,13 +139,6 @@ async function answerApproval(decision) {
   return true;
 }
 /** Typed or spoken "yes"/"no" while a card is waiting. */
-function approvalWord(text) {
-  const t = text.trim().toLowerCase().replace(/[.!,]+$/, '');
-  if (/^(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|allow( it)?|approved?|fine|yes please|go for it)\b/.test(t)) return 'once';
-  if (/^(always|always allow)\b/.test(t)) return 'always';
-  if (/^(no|nope|nah|don'?t|do not|deny|stop|cancel|no thanks)\b/.test(t)) return 'deny';
-  return null;
-}
 
 // ---------- notifications ----------
 function notify(title, body) {
@@ -304,7 +297,7 @@ const pcMic = (() => {
     return heard.filter((w) => said.has(w)).length / heard.length >= 0.6;
   }
   async function heard(ev) {
-    if (voice.mode !== 'handsfree' || !st.on) return;
+    if (voice.mode !== 'handsfree' || !st.on || st.by === 'robot') return; // the robot passes on what he hears himself
     if (echo(ev.text)) return;
     // one open page handles each sentence
     const r = await fetch('/api/mic/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: ev.id }) }).catch(() => null);
@@ -321,6 +314,8 @@ const pcMic = (() => {
     event(ev) {
       if (ev.type === 'mic') {
         const was = st; st = ev;
+        // the robot on the desktop turned the microphone off: the page stops listening too
+        if (was.on && !ev.on && ev.by === 'robot' && voice.mode === 'handsfree') { voice.setMode('off'); return; }
         if (ev.error && !was.error && voice.mode === 'handsfree') {
           setStatus('PC microphone failed, using the browser\'s instead'); console.warn('pc mic:', ev.error);
           voice.setMode('handsfree');
