@@ -42,7 +42,8 @@ export function pickItem(text, page) {
   for (const want of new Set(parts)) {
     const n = /\b(first|second|third|fourth|fifth|sixth|last|[1-6](?:st|nd|rd|th))\b\s+(\w+\s+)?(video|result|link|one)s?$/i.exec(want);
     if (n && !n[2]) {
-      const all = /link/i.test(n[3]) ? items.filter((i) => i.kind === 'link') : videos;
+      const results = items.filter((i) => i.kind === 'result'); // Google's own results
+      const all = /link/i.test(n[3]) ? items.filter((i) => i.kind === 'link' || i.kind === 'result') : /video/i.test(n[3]) || !results.length ? videos : results;
       const list = all.filter((i) => !i.above).length ? all.filter((i) => !i.above) : all;
       const nth = NTH[n[1].toLowerCase()];
       const it = nth < 0 ? list.at(-1) : list[nth - 1];

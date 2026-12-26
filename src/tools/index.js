@@ -883,6 +883,7 @@ async function runBrowserTool(agent, name, args, ctx, log) {
       return { result: pageResult(p), note: `👀 Looked at ${host(p.url)}` };
     }
     case 'browser_click': {
+      args = { ...args, item: await br.numberNow(args.item) };
       const i = await br.info(args.item);
       const pick = await br.markItem(args.item); // before anything can renumber the page
       const label = i.label || i.href || `item ${args.item}`;
@@ -903,6 +904,7 @@ async function runBrowserTool(agent, name, args, ctx, log) {
       return { result: pageResult(p, `You clicked "${label.slice(0, 60)}": ${stuck ? 'but the page did NOT change, so it may not have opened. Something may be in the way (a cookie notice or a pop-up): look at the items below, and tell Chris what is in the way if you can\'t get past it.' : 'the click went through.'}${risky ? ' If that was a post, send or comment button, it has been posted or sent unless the page below shows an error; never click it again to make sure (that posts it twice). A text box marked [empty] has been cleared.' : ''} The page now:\n\n`), note: `🖱 Clicked "${label.slice(0, 50)}"` };
     }
     case 'browser_type': {
+      args = { ...args, item: await br.numberNow(args.item) };
       const i = await br.info(args.item);
       if (i.type === 'password' || SECRET_FIELD.test(i.attrs)) {
         log(`Left a password/payment box for Chris (${i.label || (i.type === 'password' ? 'password box' : 'a private box')})`, 'browser');

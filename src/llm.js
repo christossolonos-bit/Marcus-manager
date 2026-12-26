@@ -120,7 +120,8 @@ async function post(id, body, signal, firstMs = 0, idleMs = 0) {
     res = await fetch(`${p.base()}/chat/completions`, {
       method: 'POST', signal: ctl.signal,
       headers: { Authorization: `Bearer ${p.key()}`, 'Content-Type': 'application/json', ...(p.headers || {}) },
-      body: JSON.stringify({ ...body, model, ...p.extra(model) }),
+      // a page's text cut in the middle of an emoji leaves half a character, and every provider refuses the whole message
+      body: JSON.stringify({ ...body, model, ...p.extra(model) }, (k, v) => (typeof v === 'string' ? v.toWellFormed() : v)),
     });
   } catch (e) {
     stop();
@@ -145,6 +146,7 @@ const REST_MS = 3 * 60 * 1000;
  * the reply, those words to carry on from.
  */
 async function withBackups(models, attempt, { signal, onFallback, agentId }) {
+  let late = false; // a model has already been too slow for this reply
   if (!models.length) throw new Error('No model is available (check the API keys in .env).');
   const now = Date.now();
   const ready = models.filter((m) => (resting.get(m) || 0) <= now);
@@ -153,7 +155,7 @@ async function withBackups(models, attempt, { signal, onFallback, agentId }) {
   const tried = [];
   for (const m of order) {
     try {
-      const out = await attempt(m, tried.length ? { from: tried.at(-1), said } : null);
+      const out = await attempt(m, tried.length ? { from: tried.at(-1), said } : null, !late && m !== order.at(-1));
       resting.delete(m);
       recordModel({ id: m, agentId, ok: true, tokens: out.tokens });
       if (m !== models[0]) onFallback?.(models[0], m, lastErr);
@@ -163,7 +165,9 @@ async function withBackups(models, attempt, { signal, onFallback, agentId }) {
       if (signal?.aborted) { e.attempts = tried.length + 1; throw e; }
       if (e.said) said += e.said; // part of the reply is already on screen: the next model carries on from it
       lastErr = e; tried.push(m);
-      resting.set(m, Date.now() + REST_MS);
+      if (/did not start answering/.test(e.message)) late = true;
+      // 404: the provider has taken the model away for now, so don't knock again every few minutes
+      resting.set(m, Date.now() + (/ 404: /.test(e.message) ? 30 * 60 * 1000 : REST_MS));
       console.warn(`[models] ${m} failed (${e.message.slice(0, 120)}); trying the next one`);
     }
   }
@@ -205,7 +209,7 @@ const estimate = (s) => Math.ceil(String(s || '').length / 4);
  */
 export async function streamChat(messages, { tier = 'big', models, maxTokens = 700, signal, onDelta, tools, mustUseTool, onFallback, agentId }) {
   const ids = models?.length ? models : tiers()[tier] || tiers().big;
-  return withBackups(ids, (m, handover) => streamOne(m, handover ? withHandover(messages, handover) : messages, { maxTokens, signal, onDelta, tools, mustUseTool }), { signal, onFallback, agentId });
+  return withBackups(ids, (m, handover, hurry) => streamOne(m, handover ? withHandover(messages, handover) : messages, { maxTokens, signal, onDelta, tools, mustUseTool, hurry }), { signal, onFallback, agentId });
 }
 
 /** The messages for a model taking over a reply from one that stopped: Chris's request, and what was already said. */
@@ -222,11 +226,12 @@ function withHandover(messages, { from, said }) {
   return [...messages, { role: 'user', content: note }];
 }
 
-async function streamOne(id, messages, { maxTokens, signal, onDelta, tools, mustUseTool }) {
+async function streamOne(id, messages, { maxTokens, signal, onDelta, tools, mustUseTool, hurry }) {
   const body = { messages, stream: true, max_tokens: maxTokens, temperature: 0.7, stream_options: { include_usage: true } };
   if (tools?.length) { body.tools = tools; body.tool_choice = mustUseTool ? 'required' : 'auto'; }
-  // 25 s to start answering; after that, as long as it takes, unless it goes quiet for 60 s
-  const { res, alive, stop, timedOut } = await post(id, body, signal, 25000, 60000);
+  // 25 s to start answering (they normally take 1 to 4 s, so the first one tried gets 7 s before a backup steps in, unless
+  // there is very much to read); after that, as long as it takes, unless it goes quiet for 60 s
+  const { res, alive, stop, timedOut } = await post(id, body, signal, hurry && JSON.stringify(messages).length < 200000 ? 7000 : 25000, 60000);
 
   const filter = thinkFilter();
   const decoder = new TextDecoder();

@@ -17,6 +17,7 @@ import { plannerLine } from './tools/planner.js';
 import { getSpeed, youtubeState, youtubeKnown, tabs as browserTabs, look as browserLook, withBrowser, showWindow } from './tools/browser.js';
 import { findSignins } from './tools/signins.js';
 import { pickItem } from './tools/pick.js';
+import { quickStep, changedMind } from './tools/quick.js';
 import { shareAsked } from './tools/discord-share.js';
 import { findAppRoutine } from './tools/apps.js';
 import { discordStatus, ownerCalls } from './discord.js';
@@ -446,13 +447,13 @@ const SITES = {
   gmail: 'mail.google.com', facebook: 'www.facebook.com', instagram: 'www.instagram.com', tiktok: 'www.tiktok.com', twitter: 'x.com', reddit: 'www.reddit.com',
   netflix: 'www.netflix.com', twitch: 'www.twitch.tv', amazon: 'www.amazon.com', ebay: 'www.ebay.com', wikipedia: 'www.wikipedia.org', github: 'github.com', linkedin: 'www.linkedin.com', soundcloud: 'soundcloud.com',
 };
-const OPEN_SITE = new RegExp(String.raw`\b(?:open(?: up)?|go (?:on |over )?to|go on|take me to|bring up|pull up|load|visit|navigate to)\s+(?:(?:the|my|your|a|up)\s+)*(?:(?:browser|site|website|page)\s+(?:to|on|at|and go to)\s+)?(${Object.keys(SITES).map((k) => k.replace(' ', String.raw`\s?`)).join('|')}|(?:https?:\/\/|www\.)\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|co\.uk|org|net|io|gr|cy|tv|gov|eu)(?:\/\S*)?)(?![\w-]|\.\w)(?!\s+(?:tab|routine|video|short|docs|drive|sheets|calendar|app|link|comment|email)s?\b)`, 'i');
+const OPEN_SITE = new RegExp(String.raw`\b(?:open(?: up)?|go (?:on |over )?to|go on|take me to|bring up|pull up|load|visit|navigate to)\s+(?:(?:the|my|your|a|up)\s+)*(?:(?:browser|site|website|page)\s+(?:to|on|at|and go to)\s+)?(${Object.keys(SITES).map((k) => k.replace(' ', String.raw`\s?`)).join('|')}|(?:https?:\/\/|www\.)\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|co\.uk|org|net|io|gr|cy|tv|gov|eu)(?:\/\S*)?)(?![\w-]|\.\w)(?!\s+(?:channel|tab|routine|video|short|docs|drive|sheets|calendar|app|link|comment|email)s?\b)`, 'i');
 const NOT_AN_ORDER = /\b(don'?t|do not|never|did you|have you|why|how (do|can|to)|when (i|you|we)|if (i|you|we)|without)\b/i;
 /** The site Chris plainly asks to have open now ({ url, new_tab }), or null. */
 export function siteToOpen(text) {
   const s = String(text || '');
   const m = OPEN_SITE.exec(s);
-  if (!m || NOT_AN_ORDER.test(s.slice(0, m.index))) return null;
+  if (!m || NOT_AN_ORDER.test(s.slice(0, m.index)) || changedMind(s)) return null;
   const word = m[1].toLowerCase().replace(/\s+/g, ' ');
   const known = Object.keys(SITES).find((k) => k === word || k.replace(' ', '') === word);
   return { url: known ? `https://${SITES[known]}` : m[1].replace(/[.,!?)'"]+$/, ''), ...(/\bnew tab\b/i.test(s) ? { new_tab: true } : {}) };
@@ -625,12 +626,18 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   const share = direct ? screenShare(agent, hisWords) : null;
   const before = direct && !share && goesAhead(hisWords) ? lastChat(agent) : null;
   const goOn = !!before && (wantsBrowser(before.user) || /\b(browser|youtube|web ?site)\b/i.test(before.reply || ''));
+  // "search YouTube for lofi", "scroll down", "close the browser": done at once
+  const tabNow = direct && !share ? await browserTabs().catch(() => []) : [];
+  const quick = !direct || share ? null : quickStep(hisWords, {
+    page: { open: tabNow.length > 0, url: (tabNow.find((t) => t.current) || tabNow.at(-1))?.url }, channel: youtubeState()?.handle || youtubeKnown()?.handle || '',
+    me: agent.name, others: store.listAgents().filter((x) => x.id !== agent.id).map((x) => x.name),
+  });
   // the site he names, or the one he named just before if it was never opened
-  const site = !direct || share ? null : siteToOpen(hisWords) || (goOn && !before.steps?.length ? siteToOpen(words(before.user)) : null);
+  const site = !direct || share || quick ? null : siteToOpen(hisWords) || (goOn && !before.steps?.length ? siteToOpen(words(before.user)) : null);
   // an app he plainly names: "open Spotify", "close Notepad"
-  const app = direct && !site && !share && !agent.askFirst ? await appToDo(hisWords, agent.name) : null;
-  const named = direct && !site && !share && !app ? await namedItem(agent, hisWords) : null;
-  const browser = from || routine ? !!browserAllowed : !!site || !!named || goOn || wantsBrowser(userText) || browsingUnderWay(agent)
+  const app = direct && !quick && !site && !share && !agent.askFirst ? await appToDo(hisWords, agent.name) : null;
+  const named = direct && !quick && !site && !share && !app ? await namedItem(agent, hisWords) : null;
+  const browser = from || routine ? !!browserAllowed : !!quick || !!site || !!named || goOn || wantsBrowser(userText) || browsingUnderWay(agent)
     || ((ASKS_ABOUT_PAGE.test(userText) || PAGE_WORDS.test(userText)) && (await browserTabs().catch(() => [])).length > 0);
   const all = agent.main ? [...MEMORY_TOOLS, ...WORK_TOOLS, ...MAIN_TOOLS] : [...MEMORY_TOOLS, ...WORK_TOOLS];
   // Gmail (read-only): the main assistant and agents whose name or job is about email.
@@ -655,7 +662,7 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // message, so the answer is about the real page, never from memory
   const early = [];
   let shownLine = '';
-  if (direct && !site && !named && !app && wantsWindow(userText, agent)) {
+  if (direct && !quick && !site && !named && !app && wantsWindow(userText, agent)) {
     try {
       robot('open', 'the browser');
       const w = await withBrowser(showWindow);
@@ -663,10 +670,10 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
       early.push('🪟 Showed the browser window'); onEvent?.({ type: 'note', text: early[0] });
     } catch (e) { console.warn('[show browser]', e.message); }
   }
-  const fresh = !shownLine && browser && !pub && !routine && ASKS_ABOUT_PAGE.test(userText) && !GOING_SOMEWHERE.test(userText) ? await pageNow() : '';
+  const fresh = !quick && !shownLine && browser && !pub && !routine && ASKS_ABOUT_PAGE.test(userText) && !GOING_SOMEWHERE.test(userText) ? await pageNow() : '';
   // anything else about the page ("click the third video", "pause it"): which page is open, so the agent looks and acts
   // (with the page's items, so the right one is clicked at once)
-  const openOn = !shownLine && !fresh && !site && !named && browser && !pub && !routine && PAGE_WORDS.test(userText) ? await pageNow() || await openTabLine() : '';
+  const openOn = !quick && !shownLine && !fresh && !site && !named && browser && !pub && !routine && PAGE_WORDS.test(userText) ? await pageNow() || await openTabLine() : '';
   const messages = [
     { role: 'system', content: systemPrompt(agent, pub, memPick) },
     ...historyMessages(agent, pub),
@@ -689,7 +696,7 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
   const steps = [], notes = [...early];
-  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false, claimNudged = false, mustUseTool = !shownLine && firstTool(userText, direct, routine), truthNudged = false, noTools = false;
+  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false, claimNudged = false, mustUseTool = !shownLine && firstTool(userText, direct, routine), truthNudged = false, noTools = false, didNow = '';
 
   try {
     // Take turns: at most 3 agents work at once.
@@ -705,14 +712,32 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
       messages.push(m); steps.push(m);
       return true;
     };
-    if (share || site || app || named) {
-      const tool = share ? 'discord_screen' : site ? 'browser_open' : app ? 'app' : 'browser_click';
+    if (share || quick || site || app || named) {
+      const tool = quick ? quick.tool : share ? 'discord_screen' : site ? 'browser_open' : app ? 'app' : 'browser_click';
       onEvent?.({ type: 'working', tool });
-      const call = { id: `open_${Date.now()}`, type: 'function', function: { name: tool, arguments: JSON.stringify(share || site || app || { item: named.item }) } };
+      const call = { id: `open_${Date.now()}`, type: 'function', function: { name: tool, arguments: JSON.stringify(share || quick?.args || site || app || { item: named.item }) } };
       const { result, note } = await runTool(agent, call, ctx);
       const did = [{ role: 'assistant', content: '', tool_calls: [call] }, { role: 'tool', tool_call_id: call.id, content: result }];
       messages.push(...did); steps.push(...did);
+      // "scroll down" is done now: he only says so, and doesn't go on to click things nobody asked for
+      const went = !/^(Error|NOT DONE|Chris )/.test(result);
+      if (quick?.only && went) noTools = true;
+      if (went && tool.startsWith('browser_')) didNow = note ? note.replace(/^\S+\s/, '') : tool === 'browser_scroll' ? `Scrolled ${quick?.args.direction || 'down'}` : '';
       if (note) { notes.push(note); onEvent?.({ type: 'note', text: note }); }
+    }
+    // "… and play the first one": the first one on the results that just opened; if that isn't clear, he has to choose it now
+    if (quick?.then && didNow && !signal?.aborted && /^(play|click|open|watch|pick|choose|put on)\b/i.test(quick.then)) {
+      const page = await withBrowser(() => browserLook()).catch(() => null), it = page && pickItem(quick.then, page);
+      if (!it) mustUseTool = BROWSER_ONLY;
+      else {
+        onEvent?.({ type: 'working', tool: 'browser_click' });
+        const call = { id: `then_${Date.now()}`, type: 'function', function: { name: 'browser_click', arguments: JSON.stringify({ item: it.item }) } };
+        const { result, note } = await runTool(agent, call, ctx);
+        const did = [{ role: 'assistant', content: '', tool_calls: [call] }, { role: 'tool', tool_call_id: call.id, content: result }];
+        messages.push(...did); steps.push(...did);
+        if (note) { notes.push(note); onEvent?.({ type: 'note', text: note }); }
+        if (/^You clicked/.test(result)) { didNow += `, then ${String(note || 'clicked it').replace(/^\S+\s/, '').toLowerCase().replace(/".*"/, `"${it.label.slice(0, 60)}"`)}`; if (!/\b(and|then)\b/i.test(quick.then)) noTools = true; }
+      }
     }
     for (let round = 0; round < MAX_ROUNDS; round++) {
       takeSteer();
@@ -823,8 +848,13 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
       }
     }
   } catch (e) {
-    if (!signal?.aborted) throw e;
-    interrupted = true;
+    if (!signal?.aborted) {
+      // no model answers, but what he asked for was done before they were needed: say that instead of an error
+      if (!didNow || shown.trim()) throw e;
+      console.warn('[models] none answered after a browser step:', e.message.slice(0, 160));
+      lastText = `${didNow}. The AI models aren't answering right now, so that's all I can tell you about it.`;
+      shown += lastText; onDelta?.(lastText);
+    } else interrupted = true;
   } finally {
     if (steer) steer.closed = true;
     await ctx.place?.done();

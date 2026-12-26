@@ -151,14 +151,44 @@ async function evaluate(fnSource, ...args) {
   return r.result.value;
 }
 
-async function settle(ms = 15000) {
+// What the page is like now: enough to tell whether it is still filling up, and whether it is another page than before.
+const STATE = () => {
+  let h = 0; const links = document.querySelectorAll('a[href]');
+  for (let i = 0; i < links.length && i < 300; i++) for (const c of links[i].getAttribute('href')) h = (h * 31 + c.charCodeAt(0)) | 0;
+  return { ready: document.readyState, url: location.href, links: h, n: document.querySelectorAll('a[href],button,input,textarea').length, len: (document.body?.innerText || '').length };
+};
+const pageState = () => evaluate(STATE.toString()).catch(() => null);
+/**
+ * Waits until the page can be used. Big sites (YouTube) never say they have finished loading, so in fast mode it is ready
+ * when it has something on it and has stopped growing. from: the page before a click or Enter; then its successor is waited
+ * for first (`change` ms), because a site like YouTube shows the old results for a moment.
+ */
+async function settle(ms = 15000, from = null, change = 700) {
+  if (fast()) {
+    const start = Date.now(), end = start + Math.min(ms, 7000);
+    const near = (a, b) => Math.abs(a - b) <= Math.max(2, b * 0.03);
+    let prev = null, still = 0;
+    while (Date.now() < end) {
+      await sleep(120);
+      const s = await pageState();
+      if (!s || s.ready === 'loading') { prev = null; still = 0; continue; }
+      const waited = Date.now() - start;
+      if (from && s.url === from.url && s.links === from.links && waited < change) continue;
+      if (from && s.url !== from.url && s.links === from.links && waited < 3000) continue; // new address, old page
+      still = prev && prev.url === s.url && near(s.n, prev.n) && near(s.len, prev.len) ? still + 1 : 0;
+      prev = s;
+      const filled = s.n > 5 && s.len > 200;
+      if (still >= (filled ? 2 : s.ready === 'complete' ? 5 : Infinity)) return;
+    }
+    return;
+  }
   const end = Date.now() + ms;
-  await sleep(fast() ? 200 : 400);
+  await sleep(400);
   while (Date.now() < end) {
     try { if (await evaluate(() => document.readyState) === 'complete') break; } catch { /* navigating */ }
-    await sleep(fast() ? 150 : 300);
+    await sleep(300);
   }
-  await sleep(fast() ? 250 : 600);
+  await sleep(600);
 }
 
 /** After a click, a link may have opened a new tab: follow it. */
@@ -335,7 +365,7 @@ const LOOK = (max) => {
     }
     const place = clean(e.getAttribute('placeholder'));
     let kind;
-    if (tag === 'a') kind = isVideo(e) && !bare(label) ? 'video' : 'link';
+    if (tag === 'a') kind = isVideo(e) && !bare(label) ? 'video' : /(^|\.)google\./.test(location.hostname) && e.querySelector('h3') ? 'result' : 'link';
     else if (tag === 'select') kind = 'dropdown';
     else if (tag === 'textarea' || e.isContentEditable) kind = 'text box';
     else if (tag === 'input') kind = type === 'password' ? 'PASSWORD box' : ['checkbox', 'radio'].includes(type) ? type : ['submit', 'button', 'reset', 'image'].includes(type) ? 'button' : `${type || 'text'} box`;
@@ -367,9 +397,11 @@ const LOOK = (max) => {
   return { title: document.title, url: location.href, text, items, scroll, media };
 };
 
+let lastItems = []; // the item lines of the last look, to find an item again when the page has rebuilt itself
 export async function look() {
   await ensure();
   const page = await evaluate(LOOK.toString(), 150);
+  lastItems = page.items;
   if (lastDialog) { page.text = `(${lastDialog})\n${page.text}`; lastDialog = ''; }
   return page;
 }
@@ -389,6 +421,15 @@ const INFO = (n) => {
     href: e.href || '',
   };
 };
+
+/** Item n's number now: sites like Google rebuild the page after it loads and the numbers are lost; then it is found by its words. */
+export async function numberNow(n) {
+  await ensure();
+  const said = itemLabel(lastItems[Number(n) - 1]);
+  if (!said || /\(no label\)/.test(said) || await evaluate((k) => !!document.querySelector(`[data-ai-n="${k}"]`), Number(n))) return Number(n);
+  const same = (await look()).items.map((l, i) => [itemLabel(l), i + 1]).filter(([l]) => l === said);
+  return same.length === 1 ? same[0][1] : Number(n);
+}
 
 /** Facts about numbered element n, for the safety checks. */
 export async function info(n) {
@@ -460,6 +501,7 @@ export async function click(n, { pick, label } = {}) {
     const at = document.elementFromPoint(x, y);
     return !!(e && at && (e === at || e.contains(at) || at.contains(e)));
   }, Number(n), box.x, box.y);
+  const from = await pageState();
   if (hit) {
     for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
       await send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
@@ -468,7 +510,7 @@ export async function click(n, { pick, label } = {}) {
     await evaluate(() => document.querySelector('[data-ai-act]')?.click());
   }
   await followNewTab(before);
-  await settle(8000);
+  await settle(8000, from);
   return look();
 }
 
@@ -520,11 +562,11 @@ export async function type(n, text, { submit = false, clear = true, pick } = {})
     await send('Input.insertText', { text: String(text) });
   }
   if (submit) {
-    const before = new Set((await pages()).map((t) => t.id));
+    const before = new Set((await pages()).map((t) => t.id)), from = await pageState();
     await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
     await followNewTab(before);
-    await settle(10000);
+    await settle(10000, from, 2500);
   } else await sleep(300);
   return look();
 }
@@ -542,9 +584,9 @@ export async function scroll(direction = 'down') {
 
 export async function back() {
   await ensure();
-  const was = (await look()).url;
+  const was = (await look()).url, from = await pageState();
   await evaluate(() => history.back());
-  await settle(8000);
+  await settle(8000, from, 1500);
   const p = await look();
   // nothing real before this page (a site like YouTube changes its filters without a history step): stay
   if (/^(about:blank|chrome:\/\/newtab|edge:\/\/newtab|about:newtab)/.test(p.url) && !/^about:/.test(was)) {

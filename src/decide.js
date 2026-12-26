@@ -2,7 +2,8 @@
 // It runs in its own Python folder (.laya, set up with: py -3.12 -m venv .laya && .laya\Scripts\pip install laya)
 // through src/tools/laya_check.py, loaded once in the background when the server starts (about a minute).
 // Until it is ready, or if it isn't installed, checks give null and everything works as before.
-// LAYA=off turns it off. Laya: https://github.com/NandhaKishorM/laya (Apache-2.0, Convai Innovations).
+// Off unless .env has LAYA=on (Chris's choice, 27 December 2026: it kept holding ordinary browser steps, and he had said yes
+// to nearly all of them). Steps that buy, send, post, delete or sign in have their own cards and don't need it. Laya: https://github.com/NandhaKishorM/laya (Apache-2.0, Convai Innovations).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,7 +20,7 @@ const waiting = new Map(); // id -> resolve
 export const OFF_TASK = 0.3, FITS = 0.6;
 
 export function startDecider() {
-  if (/^(off|false|0|no)$/i.test(process.env.LAYA || '') || !fs.existsSync(PY)) return false;
+  if (!/^(on|true|1|yes)$/i.test(process.env.LAYA || '') || !fs.existsSync(PY)) return false;
   proc = spawn(PY, [SCRIPT], { cwd: ROOT, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, env: { ...process.env, PYTHONIOENCODING: 'utf-8', HF_HUB_DISABLE_SYMLINKS_WARNING: '1' } });
   proc.on('error', (e) => { failed = e.message; ready = false; });
   proc.on('exit', () => { ready = false; proc = null; for (const r of waiting.values()) r(null); waiting.clear(); });
