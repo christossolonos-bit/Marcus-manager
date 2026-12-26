@@ -31,6 +31,7 @@
       <select id="speedPick" title="How the agents work in the browser"><option value="fast">⚡ Browser: fast</option><option value="careful">🐢 Browser: careful</option></select>
       <button id="watchBtn" class="ghost" title="Watch the agents' browser live in this page">📺 Watch</button>
       <button id="browserBtn" class="ghost" title="Open the agents' own browser window, e.g. to sign in to a site for them">🌐 Browser</button>
+      <button id="plannerBtn" class="ghost" title="Your day, your calendar and your lists">📋 Planner</button>
       <button id="signinsBtn" class="ghost" title="User names and passwords for your sites, so the agents can sign in for you">🔑 Sign-ins</button>
       <button id="usageBtn" class="ghost" title="Requests and tokens used today and this month">📊 Usage</button>
       <button id="detailsBtn" class="ghost" title="Job, rules, memory and voice of this agent">ⓘ Details</button>
@@ -73,8 +74,8 @@
 
       <form id="composer" class="composer">
         <button type="button" id="micBtn" class="icon" title="Hands-free voice (or hold Space)">🎙</button>
-        <button type="button" id="photoBtn" class="icon" title="Attach a photo (or paste / drop one)">📎</button>
-        <input type="file" id="fileInput" accept="image/*" hidden>
+        <button type="button" id="photoBtn" class="icon" title="Attach a photo or a document: PDF, Word, Excel, PowerPoint or text (or drop one)">📎</button>
+        <input type="file" id="fileInput" accept="image/*,.pdf,.docx,.docm,.xlsx,.xlsm,.pptx,.pptm,.txt,.md,.csv" hidden>
         <textarea id="input" rows="1" spellcheck="false" writingsuggestions="false" autocomplete="off" autocorrect="off" data-gramm="false" placeholder="Type, or press 🎙 / hold Space to talk…"></textarea>
         <button type="submit" id="sendBtn" class="send">Send</button>
       </form>
@@ -110,6 +111,7 @@
       <div id="usageBody" class="usage"></div>
     </div>
   </div>
+  <div id="planner" class="planner" role="dialog" aria-label="Planner" hidden></div>
   <div id="signins" class="drawer" hidden>
     <div class="drawer-panel">
       <div class="drawer-head"><h2>🔑 Sign-ins</h2><button id="sClose" type="button" class="ghost" title="Close">✕</button></div>

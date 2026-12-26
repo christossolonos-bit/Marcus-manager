@@ -129,6 +129,22 @@ Press **🔑 Sign-ins** at the top of the chat page to save the user name and pa
 - The agents know only the names of the saved sites. People on Discord can't use them.
 - Codes and captchas stay yours: the agent hands you the browser. Some sites (Google often) may refuse a sign-in by a helper; then sign in once yourself with 🌐 Browser, and it is remembered.
 
+## Planner: your day, calendar and lists
+Press **📋 Planner** at the top of the page. It has three tabs, and everything in it can also be done by talking.
+- **Today:** the weather, today's and tomorrow's events, jobs that are due, reminders, unread e-mail and the headlines. "▶ Tell me about my day" (or just "good morning, what's my day like?") makes Marcus say it. "Get this briefing by itself at…" makes an ordinary routine of it, every day or on weekdays. "Change" picks the town for the weather. If something can't be read, it says so.
+- **Calendar:** "What's on tomorrow?", "Am I free on Friday?", "Put the dentist in for Tuesday at ten." Adding and changing shows a card first (with "Always allow"); deleting always asks. Events can repeat, and Marcus reminds you before them (30 minutes, unless you say otherwise). Saved in `data/calendar.json`.
+- **Your Google calendar** can be shown next to it, read-only: on a computer, open Google Calendar > Settings > your calendar > Integrate calendar, copy the "Secret address in iCal format", put it in `.env` as `GOOGLE_CALENDAR_ICS=` and restart. Anyone with that address can read your calendar, so keep it to yourself. Marcus can't change Google's events; "+ Google" next to one of his copies it there with one click from you. Google can take some hours to show new events at that address.
+- **Lists:** shopping, to-dos and projects. "Add milk to my shopping list", "tick off the bread". Click a thing to change it, give it a day or give it to someone on the team; ▶ asks them to do it now. Done things disappear after a month. Saved in `data/lists.json`.
+
+## Documents
+- **Give him one:** 📎 or drag a PDF, Word, Excel, PowerPoint or text file into the page and ask, e.g. "what matters in this bill?". It is kept in the agent's own folder under `received`. Or say "read the bill in my Downloads"; he asks before he opens your own folders.
+- **Scans** are read on your PC by Windows' own text reader (Greek and English), so the picture doesn't leave the PC; only a page it finds almost nothing on, such as handwriting, goes to the vision model. The text itself goes to the chat model, like everything you ask. Check important numbers.
+- **Make one:** "Write a letter to my landlord in Word", "make a PDF of that", "make an Excel sheet of my costs with a total". A link to it appears under the reply. When he replaces one, the old one goes to `workspace/.trash`.
+- **Not possible:** old `.doc`, `.xls` and `.ppt` files and PDFs locked with a password.
+
+## Videos
+- "What does this YouTube video say?" with its address, or about the video open in the agents' browser. He reads the captions (nothing is downloaded but the text) and gives the main points; click a time to jump there. A video without captions can't be read, and he says so.
+
 ## Looking at your screen
 - **As text, with numbers:** "look at my screen" reads it the way a web page is read, with no picture and nothing sent to a vision model. The agent gets the open apps, the text the app in front shows, and its numbered buttons. Then you can say "press 12" or "press Share Your Screen".
 - **The neon glow:** while an agent is looking at your screen or working an app's buttons, a soft cyan light glows around the edges of every monitor. It's click-through, never takes the focus, and is left out of screenshots and screen shares. `SCREEN_GLOW=off` turns it off, and `SCREEN_GLOW_COLOUR=#ff00ff` changes the colour.

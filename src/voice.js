@@ -234,6 +234,7 @@ export const PROGRESS = {
   browser_do: 'Doing a few steps.', browser_scroll: 'Scrolling down.', browser_back: 'Going back.',
   browser_switch_tab: 'Switching tabs.', browser_close_tab: 'Closing the tab.', browser_look_at_screen: 'Taking a look.',
   web_search: 'Searching the web.', read_webpage: 'Reading the page.', ask_agent: 'Asking the team.',
+  read_file: 'Reading it now.', write_document: 'Writing the document.', video_text: 'Going through the video.', briefing: 'Looking at your day.',
 };
 let cacheDir = '';
 const clipJobs = new Map(); // `${voiceId}:${key}` -> Promise<Buffer>

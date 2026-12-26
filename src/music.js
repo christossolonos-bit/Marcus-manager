@@ -34,6 +34,9 @@ async function ytArgs() {
 
 const clock = (s) => { s = Math.round(Number(s) || 0); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return `${h ? `${h}:${String(m).padStart(2, '0')}` : m}:${String(s % 60).padStart(2, '0')}`; };
 
+/** Everything yt-dlp knows about one video, captions included (nothing is downloaded). */
+export async function videoInfo(url) { return JSON.parse(await run(YTDLP(), [...await ytArgs(), '--skip-download', '-J', url], 45000)); }
+
 /** What yt-dlp is given for words or a YouTube link. */
 export const songTarget = (q) => /^https?:\/\/(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\//i.test(String(q).trim()) ? String(q).trim() : `ytsearch1:${String(q).trim()}`;
 

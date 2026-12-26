@@ -279,9 +279,9 @@ async function streamOne(id, messages, { maxTokens, signal, onDelta, tools, must
 }
 
 /** Asks a vision model what an image shows, focused on the user's words. Returns the description. */
-export async function see(imageDataUrl, question, { signal, onFallback, agentId, onUsed } = {}) {
+export async function see(imageDataUrl, question, { signal, onFallback, agentId, onUsed, page = false } = {}) {
   try {
-    const out = await withBackups(tiers().vision, (m) => seeOne(m, imageDataUrl, question, signal), { signal, onFallback, agentId });
+    const out = await withBackups(tiers().vision, (m) => seeOne(m, imageDataUrl, question, signal, page), { signal, onFallback, agentId });
     onUsed?.({ requests: 1 + out.failedAttempts, tokens: (out.tokens?.prompt || 0) + (out.tokens?.completion || 0), model: shortName(out.model) });
     return out.text;
   } catch (e) {
@@ -290,22 +290,24 @@ export async function see(imageDataUrl, question, { signal, onFallback, agentId,
   }
 }
 
-async function seeOne(id, imageDataUrl, question, signal) {
-  const prompt =
+/** page: a scanned page has to be written out whole, so the question is the only instruction and there is room for it. */
+async function seeOne(id, imageDataUrl, question, signal, page) {
+  const prompt = page ? question :
     'You are the eyes of a voice assistant. Describe what this image shows, in plain sentences, ' +
     'concentrating on what helps answer the user. Read any visible text exactly. ' +
     'Be factual and specific; no guesses about identity. Use correct grammar and complete sentences. At most 120 words.\n\n' +
     `The user said: "${question || '(nothing, just look)'}"`;
   const { res, stop, timedOut } = await post(id, {
-    max_tokens: 300, temperature: 0.2,
+    max_tokens: page ? 3000 : 300, temperature: page ? 0 : 0.2,
     messages: [{ role: 'user', content: [
       { type: 'text', text: prompt },
       { type: 'image_url', image_url: { url: imageDataUrl } },
     ] }],
-  }, signal, 20000);
+  }, signal, page ? 60000 : 20000);
   let json;
   try { json = await res.json(); } catch (e) { throw signal?.aborted ? e : new Error(timedOut() || e.message); } finally { stop(); }
-  const text = (json.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  const cut = page && json.choices?.[0]?.finish_reason === 'length' ? '\n[The rest of this page could not be read: it is too full.]' : '';
+  const text = (json.choices?.[0]?.message?.content || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim() + cut;
   if (!text) throw new Error(`${shortName(id)} gave an empty description`);
   const u = json.usage;
   return { text, tokens: u ? { prompt: u.prompt_tokens || 0, completion: u.completion_tokens || 0 } : { prompt: 1000, completion: estimate(text), estimated: true } };

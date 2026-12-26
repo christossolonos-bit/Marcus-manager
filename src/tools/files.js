@@ -1,6 +1,7 @@
 // Files: each agent has its own workspace folder. Anything outside it needs approval.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 
 let WORKSPACE;
 export function initFiles(workspaceDir) {
@@ -18,7 +19,9 @@ export function workspaceOf(agentId) {
 export function resolvePath(agentId, p) {
   const ws = workspaceOf(agentId);
   const raw = String(p || '').trim().replace(/^["']|["']$/g, '');
-  const full = path.resolve(path.isAbsolute(raw) ? raw : path.join(ws, raw || '.'));
+  // "Downloads/bill.pdf" is Chris's own folder, unless the agent has one by that name (these can be kept in OneDrive)
+  const own = !path.isAbsolute(raw) && /^(downloads|documents|desktop|pictures)(?=$|[\\/])/i.test(raw) && !fs.existsSync(path.join(ws, raw)) && [os.homedir(), path.join(os.homedir(), 'OneDrive')].map((h) => path.join(h, raw)).find((p) => fs.existsSync(p));
+  const full = path.resolve(own || (path.isAbsolute(raw) ? raw : path.join(ws, raw || '.')));
   const inside = full === ws || full.startsWith(ws + path.sep);
   return { full, inside, shown: inside ? (path.relative(ws, full) || '.').replaceAll('\\', '/') : full };
 }
@@ -29,7 +32,9 @@ const MAX_READ = 60_000;
 export function listFiles(full) {
   if (!fs.existsSync(full)) return [];
   if (!fs.statSync(full).isDirectory()) throw new Error('That is a file, not a folder.');
-  return fs.readdirSync(full, { withFileTypes: true }).slice(0, 200).map((e) => {
+  // newest first, so in a full Downloads folder the file he means is on the list
+  const when = (e) => { try { return fs.statSync(path.join(full, e.name)).mtimeMs; } catch { return 0; } };
+  return fs.readdirSync(full, { withFileTypes: true }).map((e) => ({ e, t: when(e) })).filter((x) => x.t).sort((a, b) => b.t - a.t).slice(0, 200).map(({ e }) => {
     const st = fs.statSync(path.join(full, e.name));
     return { name: e.name + (e.isDirectory() ? '/' : ''), size: e.isDirectory() ? undefined : st.size, modified: st.mtime.toISOString().slice(0, 16).replace('T', ' ') };
   });
@@ -55,6 +60,9 @@ export function writeFile(full, content, append = false) {
   else fs.writeFileSync(full, text);
   return fs.statSync(full).size;
 }
+
+/** Keeps a copy of a file that is about to be replaced, in the trash folder. */
+export function keepCopy(full) { const trash = path.join(WORKSPACE, '.trash'); fs.mkdirSync(trash, { recursive: true }); fs.copyFileSync(full, path.join(trash, `${Date.now()}-${path.basename(full)}`)); }
 
 /** "Deletes" by moving into workspace/.trash so nothing is lost by mistake. */
 export function deleteFile(full) {

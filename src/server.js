@@ -33,6 +33,10 @@ import { initMemory, warmUp } from './memory.js';
 import { initDiscord, discordEnabled, discordStatus, dmOwner, initGuests } from './discord.js';
 import { initDiscordVoice, voiceStatus } from './discordVoice.js';
 import { initMusic } from './music.js';
+import { initLists } from './lists.js';
+import { initCalendar } from './calendar.js';
+import { initBriefing } from './briefing.js';
+import { plannerRoute } from './planner-api.js';
 import { fishOpusStream, progressClip, PROGRESS, initVoiceCache } from './voice.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -69,7 +73,7 @@ initMemory(DATA, cfg.timezone);
 // meaning vectors for the agents' past talk, made in the background so the first search is quick
 setTimeout(async () => { for (const a of store.listAgents()) await warmUp(store.getAgent(a.id)); }, 20000);
 initVoiceCache(path.join(DATA, 'voice-cache'));
-setSeer((image, question, signal) => see(image, question, { signal }));
+setSeer((image, question, signal, page) => see(image, question, { signal, page }));
 initFiles(process.env.WORKSPACE_DIR ? path.resolve(process.env.WORKSPACE_DIR) : path.join(ROOT, 'workspace'));
 
 // ---------- live events to open pages (reminders) ----------
@@ -101,6 +105,7 @@ function pagesChanged() {
 // who is working and who is waiting for a turn (3 at a time), for the sidebar
 initTeam((st) => broadcast({ type: 'team', ...st }));
 
+initLists(DATA, () => broadcast({ type: 'planner' }));
 rem.initReminders(DATA, cfg.timezone, (r, { repeat, late }) => {
   if (!clients.size) {
     // Nobody at the page: send it as a Discord DM instead (outside quiet hours); otherwise wait for the page.
@@ -302,6 +307,8 @@ async function thinkTick() {
 }
 if (THINK_MIN > 0) setInterval(() => thinkTick().catch(() => {}), THINK_MIN * 60000);
 
+initCalendar(DATA, cfg.timezone, () => broadcast({ type: 'planner' }));
+initBriefing(DATA, cfg.timezone);
 rt.initRoutines(DATA, cfg.timezone, async (r, { manual }) => {
   const agent = store.getAgent(r.agentId) || store.getAgent('main');
   const release = await takeTurn(agent.id);
@@ -497,6 +504,7 @@ async function route(req, res) {
       return sendJson(res, 404, { error: 'Not found' });
     } catch (e) { return sendJson(res, 422, { error: e instanceof SyntaxError ? 'That could not be read' : e.message }); }
   }
+  if (/^\/api\/(planner|files|upload)(\/|$)/.test(pathname)) return plannerRoute(req, res, { method, pathname, sendJson, readBody });
   if (method === 'POST' && pathname === '/api/settings') {
     const b = await readBody(req);
     if (b.browserSpeed) broadcast({ type: 'settings', browserSpeed: setSpeed(b.browserSpeed) });

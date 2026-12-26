@@ -13,6 +13,7 @@ import { pickForPrompt, recall } from './memory.js';
 import { listRoutines, deleteRoutine, scheduleLabel } from './routines.js';
 import { robot } from './tools/robot.js';
 import { appToDo } from './tools/apps.js';
+import { plannerLine } from './tools/planner.js';
 import { getSpeed, youtubeState, youtubeKnown, tabs as browserTabs, look as browserLook, withBrowser, showWindow } from './tools/browser.js';
 import { findSignins } from './tools/signins.js';
 import { pickItem } from './tools/pick.js';
@@ -94,12 +95,12 @@ function systemPrompt(a, pub, pick) {
     const rts = listRoutines();
     const routinesNow = `Routines set up right now (the truth: anything not listed here does NOT happen on its own, whatever an agent's job text says):\n${rts.length ? rts.map((r) => `- "${r.title}" by ${store.getAgent(r.agentId)?.name || r.agentId}, ${scheduleLabel(r.schedule)}${r.paused ? ' [paused]' : ''}${r.discord ? ', sent as a Discord DM' : ''}`).join('\n') : '(none)'}`;
     return [read('persona.md').replaceAll('{{NAME}}', promptName(a)), SAME_NAME(a), read('main-agents.md').replaceAll('{{VOICES}}', voices),
-      `Chris's helper agents right now:\n${list}`, routinesNow, read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : signinLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:'), pub.place) : memoryBlock(a, pick), pub ? '' : teamNews(a), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
+      `Chris's helper agents right now:\n${list}`, routinesNow, read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : plannerLine(a), pub ? '' : signinLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:'), pub.place) : memoryBlock(a, pick), pub ? '' : teamNews(a), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
   }
   return [read('agent.md').replaceAll('{{NAME}}', a.name).replaceAll('{{ICON}}', a.icon).replaceAll('{{MAIN}}', promptName(store.getAgent('main'))),
     `Your job:\n${a.job}`, a.sources ? `Your sources / what you work from:\n${a.sources}` : '',
     teammates(a),
-    read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : signinLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:'), pub.place) : memoryBlock(a, pick), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
+    read('tools.md').replaceAll('{{WORKSPACE}}', workspaceOf(a.id)), speedLine(), pub ? '' : plannerLine(a), pub ? '' : signinLine(), pub ? '' : youtubeLine(), pub ? PUBLIC_NOTE(a, pub.who, String(pub.channel || '').startsWith('voice:'), pub.place) : memoryBlock(a, pick), pub ? '' : actions.recentFor(a.id, cfg.timezone), discordLine(a, pub), nowLine()].filter(Boolean).join('\n\n');
 }
 
 // The browser speed Chris chose (this overrides anything said about speed earlier in the chat).
@@ -463,6 +464,26 @@ const lastChat = (agent) => agent.turns.filter((t) => !t.publicChannel && !t.kin
 // "I'm opening YouTube now", "it's loading": words that say something was done in the browser
 const SAYS_DONE = /\b(i'?m|i am|let me|i'?ll|i will|i'?ve|i have|it'?s|just|now)\b[^.?!\n]{0,50}\b(open(ed|ing)?|pull(ed|ing)?|go(ing)?|went|load(ed|ing)?|click(ed|ing)?|search(ed|ing)?|navigat\w+|scroll\w*|typ(ed|ing)|play(ed|ing)?|paus\w+|bring\w*|brought|clos(ed|ing))\b[^.?!\n]*([.!\n]|$)/i;
 const saysDone = (reply) => SAYS_DONE.test(String(reply || '').replace(/[\u2018\u2019]/g, "'"));
+// "Add milk to my shopping list", "take the dentist off my calendar": only a tool can do that, so the first step has to be one
+const PLAN_ORDER = /\b(add|put|tick|cross|mark|remove|take|delete|clear|move|change|cancel|reschedule|write)\b[^.?!\n]{0,160}\b(my|the|our|his)\s+(?:[\w'-]+\s+){0,3}(lists?|calendar|diary|agenda|to-?dos?|board)\b/i, PLAN_ASKS = /^\W*(how|what|why|when|where|who|did|do|does|have|has|is|are|was|were|should)\b/i;
+const plansSomething = (text) => PLAN_ORDER.test(text || '') && !PLAN_ASKS.test(text);
+// "I've added it to your list", "it's in your calendar"
+const PLAN_CLAIM = /\b(added|put|ticked|crossed|marked|removed|taken|took|deleted|moved|changed|cancell?ed|created|booked|scheduled|saved|it'?s (now )?(in|on|off))\b[^.?!\n]{0,120}\b(lists?|calendar|diary|agenda|to-?dos?|board)\b/i;
+// a step that has to be a tool: which ones it may be
+const BROWSER_ONLY = /^browser_(?!close|hand)/, PLANNER_ONLY = /^(lists|calendar)$/, READ_ONLY = /^read_file$/;
+// Questions about his day, calendar or lists: the answer has to come from there now, never from what was said earlier
+const DAY_ASK = /\b(give|read|tell|hear|have)\b[^.?!\n]{0,30}\bbriefing\b|\b(about|is|what's|how's|how does|what does) my day\b/i;
+const PLAN_LOOK = /\bam i (free|busy)\b|\bwhat(?:'s| is| do i have|'ve i got| have i got) (?:on |in )?(?:my (?:\w+ )?(?:calendar|agenda|diary|lists?|to-?dos?)|today|tonight|tomorrow|this week|next week|(?:the|this) weekend|(?:on |next )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b|\bdo i have (?:anything|something|any (?:plans|appointments?|events?)|an appointment)\b|\bwhat do i (?:need|have) to (?:buy|get)\b/i;
+/** The tool the first step has to use, when the message leaves no doubt; otherwise false. */
+function firstTool(text, direct, routine) {
+  const t = String(text || '').replace(/[\u2018\u2019]/g, "'");
+  if (routine) return /^Task: [^\n]*\bbriefing tool\b/im.test(t) && /^briefing$/;
+  if (!direct) return false; if (/\[Attached document: "/.test(t)) return READ_ONLY;
+  if (DAY_ASK.test(t) && !/\b(every|each|routine|o'?clock|at \d)/i.test(t)) return /^briefing$/;
+  return (plansSomething(t) || PLAN_LOOK.test(t)) && PLANNER_ONLY;
+}
+const PLAN_TOOLS = /^(lists|calendar|ask_agent|set_reminder|cancel_reminder|create_routine|write_file|write_document|browser_\w+)$/;
+const planClaim = (reply, steps) => PLAN_CLAIM.test(String(reply || '').replace(/[\u2018\u2019]/g, "'")) && !SAYS_NOT.test(reply) && !steps.some((s) => s.tool_calls?.some((c) => PLAN_TOOLS.test(c.function?.name)));
 /** A past reply that claimed a browser step though no tool was used: it must not be believed or copied. */
 const emptyClaim = (t) => !t.from && !t.publicChannel && !t.steps?.length && !t.notes?.some((n) => /^\u{1FA9F}/u.test(n))
   && (wantsBrowser(t.user) || goesAhead(t.user)) && /\b(browser|page|site|tab|youtube|google|video)\b/i.test(t.reply || '') && saysDone(t.reply);
@@ -668,7 +689,7 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
   const steps = [], notes = [...early];
-  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false, claimNudged = false, mustUseTool = false, truthNudged = false, noTools = false;
+  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false, claimNudged = false, mustUseTool = !shownLine && firstTool(userText, direct, routine), truthNudged = false, noTools = false;
 
   try {
     // Take turns: at most 3 agents work at once.
@@ -706,8 +727,8 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
       }
       const force = mustUseTool; mustUseTool = false;
       const out = await streamChat(messages, {
-        tier: size, agentId, maxTokens: cfg.maxTokens, signal, mustUseTool: force,
-        tools: round < MAX_ROUNDS - 1 && !overLimit && !noTools ? (force ? tools.filter((t) => /^browser_(?!close|hand)/.test(t.function.name)) : tools) : undefined,
+        tier: size, agentId, maxTokens: cfg.maxTokens, signal, mustUseTool: !!force,
+        tools: round < MAX_ROUNDS - 1 && !overLimit && !noTools ? (force ? tools.filter((t) => force.test(t.function.name)) : tools) : undefined,
         onFallback: (from, to) => {
           // said once when a stand-in takes over (or a different one does), not under every reply
           if (standIn.get(from) === to) return;
@@ -738,12 +759,20 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
         }
         // It said it is doing something in the browser but used no tool: it has to really do it now.
         if (direct && browser && !steps.length && !shownLine && !fresh && !claimNudged && !overLimit && round < MAX_ROUNDS - 2 && !signal?.aborted && saysDone(text)) {
-          claimNudged = mustUseTool = true;
+          claimNudged = true; mustUseTool = BROWSER_ONLY;
           console.warn('[browser] said it was done without a tool; made to use one');
           const step = { role: 'assistant', content: text };
           const nudge = { role: 'user', content: '[Nothing has happened: you used no tool. Use the browser tool for it now, then tell Chris in a few words what the page really shows. Don\'t repeat what you already said.]' };
           messages.push(step, nudge); steps.push(step, nudge);
           if (!/\s$/.test(shown)) { shown += '\n\n'; onDelta?.('\n\n'); }
+          continue;
+        }
+        // The same for his lists and calendar: "I've added it" without having touched them.
+        if (direct && !steps.length && !claimNudged && !overLimit && round < MAX_ROUNDS - 2 && !signal?.aborted && plansSomething(userText) && planClaim(text, steps)) {
+          claimNudged = true; mustUseTool = PLANNER_ONLY; console.warn('[planner] said it was done without a tool; made to use one');
+          const step = { role: 'assistant', content: text };
+          const nudge = { role: 'user', content: '[Nothing has happened: you used no tool. Do it now with lists or calendar, then tell Chris in one short sentence what the tool says. Don\'t repeat what you already said.]' };
+          messages.push(step, nudge); steps.push(step, nudge); if (!/\s$/.test(shown)) { shown += '\n\n'; onDelta?.('\n\n'); }
           continue;
         }
         // It says it went through, but it didn't: it has to put that right.

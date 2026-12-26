@@ -1,5 +1,6 @@
 // Live assistant page: streaming chat, voice in/out with interruption, camera/screen/photo vision.
 import { isGoodbye, handOver, replyIsGoodbye, approvalWord } from './voicechat.js';
+import { initPlanner } from './planner.js';
 const $ = (id) => document.getElementById(id);
 const els = {
   name: $('name'), status: $('status'), orb: $('orb'), messages: $('messages'), input: $('input'),
@@ -47,9 +48,9 @@ function addUsageMeta(bubble, u, ms) {
 
 // Light, safe formatting for replies: **bold**, *italic*, `code`, headings and bullets.
 // The text is escaped first, so nothing from a model or a web page can inject HTML.
-function renderMd(raw) {
+function renderMd(raw, video) {
   const escd = String(raw).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return escd
+  const html = escd
     .replace(/^#{1,6}\s+(.+)$/gm, '<strong>$1</strong>')
     .replace(/^(\s*)[-*•]\s+/gm, '$1• ')
     .replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
@@ -57,11 +58,14 @@ function renderMd(raw) {
     .replace(/(^|[^*\w])\*([^*\n]+?)\*(?!\w)/g, '$1<em>$2</em>')
     .replace(/`([^`\n]+?)`/g, '<code>$1</code>')
     .replace(/\[([^\]\n]+)\]\((https?:[^)\s]+)\)/g, '$1'); // links are shown as buttons under the reply
+  if (!video) return html;
+  // the times in a reply about a video jump to that moment
+  return html.replace(/(?<![\d:.])(?:(\d{1,2}):)?(\d{1,3}):(\d\d)(?![\d:]|\s?[ap]\.?m)/gi, (t, h, m, s) => { const u = new URL(video); u.searchParams.set('t', `${(+h || 0) * 3600 + +m * 60 + +s}s`); return `<a class="jump" href="${esc(u.href)}" target="_blank" rel="noopener noreferrer" title="Jump to this moment">${t}</a>`; });
 }
 /** Sets (or adds to) a message's text, keeping the raw text so streaming can re-render it. */
 function setBody(body, text, append = false) {
   body._raw = (append ? body._raw || '' : '') + text;
-  body.innerHTML = renderMd(body._raw);
+  body.innerHTML = renderMd(body._raw, body._video);
 }
 
 function addMessage(role, text = '', { image, tag } = {}) {
@@ -99,12 +103,12 @@ function addSources(bubble, items) {
   const have = new Set([...box.querySelectorAll('a')].map((a) => a.href));
   for (const it of items) {
     let href;
-    try { href = new URL(it.url).href; } catch { continue; }
-    if (!/^https?:/.test(href) || have.has(href)) continue;
+    try { href = new URL(it.url, location.origin).href; } catch { continue; }
+    if (!/^https?:/.test(href)) continue; if (it.video) { const body = bubble.querySelector('.body'); if (body && !body._video) { body._video = href; body.innerHTML = renderMd(body._raw || '', href); } } if (have.has(href)) continue;
     have.add(href);
     const a = document.createElement('a');
     a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer';
-    a.textContent = new URL(href).hostname.replace(/^www\./, '');
+    a.textContent = it.url.startsWith('/api/files/') ? `📄 ${it.title}` : new URL(href).hostname.replace(/^www\./, '');
     a.title = it.title || href;
     box.append(a);
   }
@@ -468,8 +472,18 @@ function shrinkImage(file) {
     img.src = URL.createObjectURL(file);
   });
 }
+/** A document goes to the agent's own folder; the message then says where it is. */
+async function attachDocument(file) {
+  const agent = current, chip = document.createElement('div'); chip.className = 'chip doc'; chip.textContent = `📄 ${file.name} …`; els.attachments.replaceChildren(chip); attachment = null;
+  try {
+    const r = await fetch(`/api/upload?agent=${encodeURIComponent(agent)}&name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { 'X-App': 'marcus' }, body: file }), d = await r.json().catch(() => ({})); if (!chip.isConnected) return;
+    if (!r.ok) throw new Error(d.error || 'That file could not be attached');
+    attachment = { doc: d, agent }; const x = document.createElement('button'); x.type = 'button'; x.title = 'Remove'; x.textContent = '✕'; x.onclick = () => { attachment = null; els.attachments.replaceChildren(); }; chip.textContent = `📄 ${d.name}`; chip.append(x); els.input.focus();
+  } catch (e) { if (chip.isConnected) els.attachments.replaceChildren(); addMessage('error', `${e.message}.`); }
+}
 async function attachFile(file) {
-  if (!file?.type.startsWith('image/')) return;
+  if (!file) return;
+  if (!file.type.startsWith('image/')) return attachDocument(file);
   try {
     attachment = { dataUrl: await shrinkImage(file) };
     els.attachments.innerHTML = '';
@@ -566,7 +580,10 @@ async function send(text, opts = {}) {
     }
   }
   let image = null, source = null;
-  if (attachment) { image = attachment.dataUrl; source = 'photo'; }
+  if (attachment?.doc) {
+    if (attachment.agent !== current) { addMessage('error', 'That document was attached for another agent. Attach it again here.'); attachment = null; els.attachments.innerHTML = ''; return; }
+    text = `${text || 'Read this and tell me what matters in it.'}\n\n[Attached document: "${attachment.doc.path}"]`;
+  } else if (attachment) { image = attachment.dataUrl; source = 'photo'; }
   else if (live) { image = grabFrame(); source = live.source; }
   if (!text && !image) return;
 
@@ -860,6 +877,9 @@ async function openDetails() {
 }
 $('detailsBtn').onclick = openDetails;
 
+// ---------------- planner: today, calendar, lists ----------------
+const planner = initPlanner({ button: $('plannerBtn'), box: $('planner'), ask: async (id, text) => { if (id !== current) await selectAgent(id); send(text); } });
+
 // ---------------- saved sign-ins ----------------
 {
   const box = $('signins'), form = $('sForm'), send = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(async (r) => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || 'It could not be saved'); return d; });
@@ -1110,6 +1130,7 @@ function listenForEvents() {
   es.onmessage = (e) => {
     const ev = JSON.parse(e.data);
     if (ev.type === 'reminder') showReminder(ev);
+    if (ev.type === 'planner') planner.refresh();
     if (ev.type === 'speakup') showSpeakup(ev);
     if (ev.type === 'routine') showRoutine(ev);
     if (ev.type === 'thought') thoughts.add(ev, true);

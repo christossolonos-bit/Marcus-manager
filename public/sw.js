@@ -1,6 +1,6 @@
 // Makes the page installable as a phone app. Always uses the live server; the saved copy of the
 // page shell is only shown when the PC can't be reached, with a note saying so.
-const SHELL = ['/', '/style.css', '/app.js', '/icon.svg', '/manifest.webmanifest'];
+const SHELL = ['/', '/style.css', '/app.js', '/planner.js', '/voicechat.js', '/icon.svg', '/manifest.webmanifest'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open('shell-v1').then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(self.clients.claim()); });
 self.addEventListener('fetch', (e) => {
