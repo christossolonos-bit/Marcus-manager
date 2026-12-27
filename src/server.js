@@ -103,6 +103,7 @@ function pagesChanged() {
   if (micState().on && nobody()) micIdle = setTimeout(() => { if (nobody()) setMic(false); }, 30_000);
 }
 // who is working and who is waiting for a turn (3 at a time), for the sidebar
+store.onAgentsChange(() => broadcast({ type: 'agents' }));
 initTeam((st) => broadcast({ type: 'team', ...st }));
 
 initLists(DATA, () => broadcast({ type: 'planner' }));

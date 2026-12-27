@@ -1125,8 +1125,16 @@ function showTeam(st) {
   if (el) el.textContent = st.working.length || st.waiting.length
     ? `Working: ${st.working.length} of ${st.max}${st.waiting.length ? ` · waiting: ${st.waiting.length}` : ''}` : '';
 }
+// An agent was made, changed or removed somewhere else (by voice, on Discord, in another window)
+async function agentsChanged() {
+  const was = current;
+  await loadAgents();
+  if (current !== was) selectAgent(current); // the one open here is gone
+}
 function listenForEvents() {
   const es = new EventSource('/api/events');
+  let opened = false;
+  es.onopen = () => { if (opened) agentsChanged(); opened = true; }; // back after a restart: the list may have changed meanwhile
   es.onmessage = (e) => {
     const ev = JSON.parse(e.data);
     if (ev.type === 'reminder') showReminder(ev);
@@ -1135,6 +1143,7 @@ function listenForEvents() {
     if (ev.type === 'routine') showRoutine(ev);
     if (ev.type === 'thought') thoughts.add(ev, true);
     if (ev.type === 'team') showTeam(ev);
+    if (ev.type === 'agents') agentsChanged();
     if (ev.type === 'mic' || ev.type === 'mic-speaking' || ev.type === 'heard') pcMic.event(ev);
     if (ev.type === 'browser-hold') liveView.setHold(ev);
     if (ev.type === 'settings' && ev.browserSpeed) $('speedPick').value = ev.browserSpeed;

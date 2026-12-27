@@ -7,13 +7,20 @@ import crypto from 'node:crypto';
 let DIR, ARCHIVE;
 const cache = new Map();
 
+// Every open page and the desktop panel show the list of agents. When what they show changes (an agent made, renamed,
+// changed or removed, from any chat, by voice or by a button), they are told, so nobody looks at an old list.
+let listChanged = () => {};
+export function onAgentsChange(fn) { listChanged = fn; }
+const shown = (a) => a && JSON.stringify([a.name, a.icon, a.job, a.voice]);
+const lastShown = new Map();
+
 export function initAgents(dataDir, mainName) {
   DIR = path.join(dataDir, 'agents');
   ARCHIVE = path.join(DIR, 'archive');
   fs.mkdirSync(ARCHIVE, { recursive: true });
   for (const f of fs.readdirSync(DIR)) {
     if (!f.endsWith('.json')) continue;
-    try { const a = JSON.parse(fs.readFileSync(path.join(DIR, f), 'utf8')); a.allow ||= []; a.activity ||= []; cache.set(a.id, a); } catch (e) { console.error('[agents] bad file', f, e.message); }
+    try { const a = JSON.parse(fs.readFileSync(path.join(DIR, f), 'utf8')); a.allow ||= []; a.activity ||= []; cache.set(a.id, a); lastShown.set(a.id, shown(a)); } catch (e) { console.error('[agents] bad file', f, e.message); }
   }
   if (!cache.has('main')) {
     const main = blank({ id: 'main', name: mainName, icon: '✨', job: 'Chris\'s main assistant. Talks with him live and creates and coordinates his helper agents.' });
@@ -54,6 +61,7 @@ function save(agent) {
   agent.activity = (agent.activity || []).slice(-200);
   cache.set(agent.id, agent);
   fs.writeFileSync(path.join(DIR, `${agent.id}.json`), JSON.stringify(agent, null, 1));
+  if (lastShown.get(agent.id) !== shown(agent)) { lastShown.set(agent.id, shown(agent)); listChanged(); }
 }
 
 function slug(name) {
@@ -83,7 +91,7 @@ export function findAgent(ref) {
 export function createAgent({ name, icon, job, sources, rules, voice, askFirst }) {
   name = clip(name, 40);
   if (!name || !clip(job, 1)) throw new Error('An agent needs a name and a job.');
-  if (findAgent(name) && findAgent(name).name.toLowerCase() === name.toLowerCase()) throw new Error(`There is already an agent called ${name}.`);
+  if (findAgent(name) && findAgent(name).name.toLowerCase() === name.toLowerCase()) throw new Error(`There is already an agent called ${name}, and it is in Chris's list. Nothing new was made; use update_agent to change it.`);
   if (listAgents().length > 40) throw new Error('That is the 40 agent limit. Archive one first.');
   const agent = blank({ id: slug(name), name, icon: clip(icon, 8), job: clip(job, 1500), sources: clip(sources, 800), rules: cleanRules(rules), voice: clip(voice, 30), askFirst: !!askFirst });
   save(agent);
@@ -198,7 +206,7 @@ export function archiveAgent(id) {
   const a = cache.get(id);
   if (!a || a.main) throw new Error('The main assistant cannot be archived');
   fs.renameSync(path.join(DIR, `${id}.json`), path.join(ARCHIVE, `${id}-${Date.now()}.json`));
-  cache.delete(id);
+  cache.delete(id); lastShown.delete(id); listChanged();
 }
 
 /** Deletes an agent for good: its file and its archived chats are erased (Chris presses Delete and confirms). */
@@ -209,7 +217,7 @@ export function deleteAgent(id) {
   fs.rmSync(path.join(DIR, `${id}.json`), { force: true });
   const chats = new RegExp(`^${id.replace(/[^a-z0-9-]/g, '')}-chat-\\d+\\.json$`);
   for (const f of fs.readdirSync(ARCHIVE)) if (chats.test(f)) fs.rmSync(path.join(ARCHIVE, f), { force: true });
-  cache.delete(id);
+  cache.delete(id); lastShown.delete(id); listChanged();
   return a.name;
 }
 

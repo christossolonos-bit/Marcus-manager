@@ -341,7 +341,7 @@ async function runToolInner(agent, call, ctx) {
         const statedRules = /\b(never|always|don'?t|do not|must|mustn'?t|only|from now on|rule|not allowed)\b/i.test(ctx.userText || '');
         const a = store.createAgent({ ...args, rules: statedRules ? args.rules : [], askFirst: args.ask_first === true });
         ctx.changed = true;
-        return { result: `Created ${a.icon} ${a.name} (id "${a.id}"). It now appears in Chris's sidebar.`, note: `${a.icon} Created agent ${a.name}`, agentId: a.id };
+        return { result: `Created ${a.icon} ${a.name} (id "${a.id}"). It now appears in Chris's sidebar and on his desktop.`, note: `${a.icon} Created agent ${a.name}`, agentId: a.id };
       }
       case 'update_agent': {
         if (!agent.main) throw new Error('Only the main assistant can change agents.');
@@ -471,17 +471,32 @@ const plansSomething = (text) => PLAN_ORDER.test(text || '') && !PLAN_ASKS.test(
 // "I've added it to your list", "it's in your calendar"
 const PLAN_CLAIM = /\b(added|put|ticked|crossed|marked|removed|taken|took|deleted|moved|changed|cancell?ed|created|booked|scheduled|saved|it'?s (now )?(in|on|off))\b[^.?!\n]{0,120}\b(lists?|calendar|diary|agenda|to-?dos?|board)\b/i;
 // a step that has to be a tool: which ones it may be
-const BROWSER_ONLY = /^browser_(?!close|hand)/, PLANNER_ONLY = /^(lists|calendar)$/, READ_ONLY = /^read_file$/;
+const BROWSER_ONLY = /^browser_(?!close|hand)/, PLANNER_ONLY = /^(lists|calendar)$/, READ_ONLY = /^read_file$/, MAKE_AGENT = /^create_agent$/;
 // Questions about his day, calendar or lists: the answer has to come from there now, never from what was said earlier
 const DAY_ASK = /\b(give|read|tell|hear|have)\b[^.?!\n]{0,30}\bbriefing\b|\b(about|is|what's|how's|how does|what does) my day\b/i;
 const PLAN_LOOK = /\bam i (free|busy)\b|\bwhat(?:'s| is| do i have|'ve i got| have i got) (?:on |in )?(?:my (?:\w+ )?(?:calendar|agenda|diary|lists?|to-?dos?)|today|tonight|tomorrow|this week|next week|(?:the|this) weekend|(?:on |next )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b|\bdo i have (?:anything|something|any (?:plans|appointments?|events?)|an appointment)\b|\bwhat do i (?:need|have) to (?:buy|get)\b/i;
 /** The tool the first step has to use, when the message leaves no doubt; otherwise false. */
-function firstTool(text, direct, routine) {
+function firstTool(text, direct, routine, main) {
   const t = String(text || '').replace(/[\u2018\u2019]/g, "'");
   if (routine) return /^Task: [^\n]*\bbriefing tool\b/im.test(t) && /^briefing$/;
   if (!direct) return false; if (/\[Attached document: "/.test(t)) return READ_ONLY;
   if (DAY_ASK.test(t) && !/\b(every|each|routine|o'?clock|at \d)/i.test(t)) return /^briefing$/;
+  if (main && AGENT_ORDER.test(t) && !AGENT_ASKS.test(t)) return MAKE_AGENT;
   return (plansSomething(t) || PLAN_LOOK.test(t)) && PLANNER_ONLY;
+}
+// "Make an agent that finds music for me": it says what the agent is for, so it is made at once
+const AGENT_ORDER = /\b(create|make|build|set up|add|give me|i want|i need)\b( me)?( an?| another| one more)( new)?( \w+){0,3} (agent|bot|helper)\b.{0,40}?\b(that|who|which|to|for|his job|her job|its job)\b/i;
+const AGENT_ASKS = /^\W*(how|what|why|when|should|did|have you|if)\b|\b(don'?t|do not|never|how (do|can|to))\b/i;
+// "I've created MusicBot", "he's ready in the sidebar": said, but true only if a tool made it or it was already there
+const AGENT_CLAIM = /\b(i('ve| have)?( just| now)? (created|made|set up|added|built)|(is|has been|'s)( now| already| all)* (created|ready|set( up)?|added|in (the|your) (sidebar|list)))\b/i;
+const AGENT_WORDS = /\b(agent|bot|helper|sidebar)\b|\b[A-Z]\w*[Bb]ot\b/;
+function agentClaim(reply, steps) {
+  const t = String(reply || '').replace(/[\u2018\u2019]/g, "'");
+  if (!AGENT_CLAIM.test(t) || !AGENT_WORDS.test(t) || /\?\s*$/.test(t) && !/\b(created|made|ready)\b/i.test(t)) return false;
+  if (/\b(couldn't|can't|not (been )?(created|made)|wasn't|haven't)\b/i.test(t)) return false;
+  if (steps.some((x) => x.tool_calls?.some((c) => /^(create|update|rename)_agent$/.test(c.function?.name)))) return false;
+  const low = t.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return !store.listAgents().some((a) => !a.main && low.includes(a.name.toLowerCase().replace(/[^a-z0-9]/g, '')));
 }
 const PLAN_TOOLS = /^(lists|calendar|ask_agent|set_reminder|cancel_reminder|create_routine|write_file|write_document|browser_\w+)$/;
 const planClaim = (reply, steps) => PLAN_CLAIM.test(String(reply || '').replace(/[\u2018\u2019]/g, "'")) && !SAYS_NOT.test(reply) && !steps.some((s) => s.tool_calls?.some((c) => PLAN_TOOLS.test(c.function?.name)));
@@ -696,7 +711,7 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
   const steps = [], notes = [...early];
-  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false, claimNudged = false, mustUseTool = !shownLine && firstTool(userText, direct, routine), truthNudged = false, noTools = false, didNow = '';
+  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false, claimNudged = false, mustUseTool = !shownLine && firstTool(userText, direct, routine, agent.main), truthNudged = false, noTools = false, didNow = '';
 
   try {
     // Take turns: at most 3 agents work at once.
@@ -797,6 +812,14 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
           claimNudged = true; mustUseTool = PLANNER_ONLY; console.warn('[planner] said it was done without a tool; made to use one');
           const step = { role: 'assistant', content: text };
           const nudge = { role: 'user', content: '[Nothing has happened: you used no tool. Do it now with lists or calendar, then tell Chris in one short sentence what the tool says. Don\'t repeat what you already said.]' };
+          messages.push(step, nudge); steps.push(step, nudge); if (!/\s$/.test(shown)) { shown += '\n\n'; onDelta?.('\n\n'); }
+          continue;
+        }
+        // "I've created MusicBot, he's in the sidebar", but no such agent exists: it has to really make it.
+        if (direct && agent.main && !claimNudged && !overLimit && round < MAX_ROUNDS - 2 && !signal?.aborted && agentClaim(text, steps)) {
+          claimNudged = true; mustUseTool = MAKE_AGENT; console.warn('[agents] said an agent was made without making it; made to do it');
+          const step = { role: 'assistant', content: text };
+          const nudge = { role: 'user', content: '[That agent does not exist: you did not use create_agent, so nothing was made. Make it now with create_agent, from what Chris asked for, then tell him in one short sentence that it is there now. Don\'t repeat what you already said.]' };
           messages.push(step, nudge); steps.push(step, nudge); if (!/\s$/.test(shown)) { shown += '\n\n'; onDelta?.('\n\n'); }
           continue;
         }
