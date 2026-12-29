@@ -143,7 +143,7 @@ class Session {
     // Music has its own player. The call hears one player at a time: while she speaks, the music player is
     // unsubscribed, which pauses it where it is; afterwards it is subscribed again and carries on.
     this.inSpeech = false;
-    this.music = { queue: [], current: null, handle: null, resource: null, volume: 40, paused: false };
+    this.music = { queue: [], current: null, handle: null, resource: null, volume: 40, paused: false, loading: null, turn: 0 };
     this.musicPlayer = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Pause } });
     this.musicPlayer.on('error', (e) => console.warn('[music] playback:', e.message));
     this.musicPlayer.on(AudioPlayerStatus.Idle, () => { if (this.music.current && !this.music.switching) this.nextTrack().catch((e) => console.warn('[music]', e.message)); });
@@ -208,7 +208,7 @@ class Session {
     who ||= await dc.memberName(this.guild, userId);
     this.note(owner ? `${who} (Chris)` : who, text, at); // she listens to everything, and answers only when called
     // "Luna, turn off the radio" / "Luna, stop the music": stopped at once, no need to think about it
-    if (named(text, this.agentId) && this.music.current && text.split(/\s+/).length <= 8 &&
+    if (named(text, this.agentId) && (this.music.current || this.music.loading) && text.split(/\s+/).length <= 8 &&
         /\b(stop|turn (it )?off|switch (it )?off|shut (it )?off|kill)\b/i.test(text) && /\b(radio|music|song|station|playing)\b/i.test(text)) {
       if (this.speaking || this.abort) this.interrupt();
       this.stopMusic();
@@ -219,7 +219,7 @@ class Session {
       // "Luna, stop": stops her talking; when she isn't talking (or it's about the music), it stops the music
       const busy = this.speaking || this.abort;
       if (busy) this.interrupt();
-      if (this.music.current && (!busy || /\b(music|song|radio|playing)\b/i.test(text))) this.stopMusic();
+      if ((this.music.current || this.music.loading) && (!busy || /\b(music|song|radio|playing)\b/i.test(text))) this.stopMusic();
       return;
     }
     // Chris calls another agent: "let me talk to Jarvis", "Jarvis, can you check my email?", "Marcus?"; the one he
@@ -327,24 +327,35 @@ class Session {
   backToMusic() {
     if (this.musicOn() && !this.inSpeech && !this.speaking && this.connection.state.subscription?.player !== this.musicPlayer) this.connection.subscribe(this.musicPlayer);
   }
+  /** Resolves once the track's sound is there; fails (and leaves nothing playing) when it doesn't come. */
   async playTrack(track) {
+    const turn = ++this.music.turn; // a newer song, or "stop", while this one loads: this one is dropped
     this.music.switching = true;
+    this.music.loading = track;
     try {
       this.music.handle?.stop();
+      Object.assign(this.music, { current: null, handle: null, resource: null });
       const opened = await openTrack(track);
+      if (turn !== this.music.turn || !sessions.has(this.guild)) { opened.stop(); throw new Error('That song was stopped or replaced before it started, so it is not playing.'); }
       const resource = createAudioResource(opened.stream, { inputType: StreamType.Raw, inlineVolume: true });
       resource.volume.setVolume(this.music.volume / 100);
       Object.assign(this.music, { current: track, handle: opened, resource, paused: false });
       this.musicPlayer.play(resource);
       this.backToMusic();
-    } finally { this.music.switching = false; }
+    } finally { if (turn === this.music.turn) { this.music.switching = false; this.music.loading = null; } }
   }
   async nextTrack() {
-    const next = this.music.queue.shift();
-    if (next) return this.playTrack(next);
+    for (let next; (next = this.music.queue.shift());) {
+      const turn = this.music.turn + 1;
+      try { return await this.playTrack(next); } catch (e) {
+        if (turn !== this.music.turn) return; // stopped, or something else was asked for
+        console.warn('[music] skipped:', e.message);
+      }
+    }
     this.stopMusic();
   }
   stopMusic() {
+    this.music.turn++; this.music.loading = null;
     this.music.handle?.stop();
     Object.assign(this.music, { queue: [], current: null, handle: null, resource: null, paused: false });
     this.music.switching = true; this.musicPlayer.stop(true); this.music.switching = false;
@@ -405,6 +416,8 @@ function toMono(stereo) {
 /** The call the music is for (the agents are in one call at a time). */
 const currentCall = () => [...sessions.values()].at(-1) || null;
 export const inCall = () => sessions.size > 0;
+/** Is a song or station really playing (or paused) in the call? */
+export const musicPlaying = () => !!currentCall()?.music.current;
 
 let lastStations = []; // the last station search, so "play number 2" works
 
@@ -418,8 +431,8 @@ export async function findRadioStations(query) {
 /** Plays (or queues) a song from YouTube or a radio station in the call. Returns what to tell people. */
 export async function playMusic({ what = '', source = 'auto', add = false, pick = 0 }) {
   const s = currentCall();
-  if (!s) return "I'm not in a voice call right now, so there's nowhere to play music. Chris can ask me to join one first.";
-  if (pick) { // a station from the last station search
+  if (!s) return "I'm not in a voice call right now, so there's nowhere to play music. Chris brings me in like this: he joins a voice channel in Discord and writes \"@Luna Streamer join\" (a mention) in a text channel there.";
+  if (pick && (lastStations[pick - 1] || !what.trim())) { // a station from the last station search
     const st = lastStations[pick - 1];
     if (!st) return lastStations.length ? `There is no number ${pick}; the last station list had ${lastStations.length}.` : 'Search for stations first (find_radio_stations).';
     const track = { kind: 'radio', ...st, others: lastStations.filter((x) => x !== st), asked: st.title };
@@ -440,9 +453,10 @@ export async function playMusic({ what = '', source = 'auto', add = false, pick 
     return `Now playing ${describe(track)}.`;
   }
   // a song: the sound starts loading while its title is looked up (saves a few seconds)
+  if (!what.trim()) return 'Nothing is playing: say which song, in "what" (title and artist).';
   if (!add) s.music.queue = [];
   const track = { kind: 'youtube', query: what, title: what };
-  const [, info] = await Promise.all([s.playTrack(track), findSong(what)]);
+  const [, info] = await Promise.all([s.playTrack(track), findSong(what).catch(() => null)]); // the title is only for saying it
   Object.assign(track, info);
   return `Now playing ${describe(track)}.`;
 }

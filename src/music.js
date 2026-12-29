@@ -27,7 +27,8 @@ function run(cmd, args, timeoutMs = 60000) {
 }
 
 /** yt-dlp settings: node runs YouTube's player code; the YouTube sign-in comes from the agents' browser. */
-async function ytArgs() {
+async function ytArgs(signedIn = true) {
+  if (!signedIn) return ['--no-warnings', '--js-runtimes', 'node', '--no-playlist'];
   await exportCookies(['youtube.com', 'google.com'], cookieFile).catch(() => false); // fresh when the browser is open
   return ['--no-warnings', '--js-runtimes', 'node', '--no-playlist', ...(fs.existsSync(cookieFile) ? ['--cookies', cookieFile] : [])];
 }
@@ -149,27 +150,59 @@ async function openRadio(track) {
  */
 export async function openTrack(track) {
   if (track.kind === 'radio') return openRadio(track);
+  return openSong(track);
+}
+
+/**
+ * A song, given back only once its sound is really there. If nothing comes, it is tried once more without the
+ * YouTube sign-in (an old sign-in can block it); after that it is an error, so nobody says it is playing.
+ */
+async function openSong(track) {
+  let why = '';
+  for (const signedIn of cookieFile && fs.existsSync(cookieFile) ? [true, false] : [true]) {
+    const { stream, stop, reason } = await startSong(track, signedIn);
+    const first = await new Promise((resolve) => {
+      const done = (v) => { clearTimeout(timer); stream.off('data', onData); stream.off('end', onEnd); stream.off('error', onEnd); if (v) stream.pause(); resolve(v); };
+      const onData = (d) => done(d), onEnd = () => done(null);
+      const timer = setTimeout(onEnd, 30000);
+      stream.on('data', onData); stream.once('end', onEnd); stream.once('error', onEnd);
+    });
+    if (first) {
+      const { PassThrough } = await import('node:stream');
+      const out = new PassThrough();
+      out.write(first); stream.pipe(out);
+      return { stream: out, stop };
+    }
+    stop();
+    why = reason() || why;
+    console.warn(`[music] no sound came for "${track.query || track.title}"${signedIn ? ' (with the sign-in)' : ''}: ${why || 'no reason given'}`);
+  }
+  throw new Error(`The song did NOT start: no sound came from YouTube${why ? ` (${why})` : ''}. Tell people it isn't playing, and offer another version or song.`);
+}
+
+async function startSong(track, signedIn) {
   const procs = [];
-  const warn = (who) => (d) => { const t = String(d).trim(); if (t && !/^\[download\]|^\[youtube\]|^\[info\]|^\[hlsnative\]/.test(t)) console.warn(`[music] ${who}:`, t.slice(0, 160)); };
+  let last = '';
+  const warn = (who) => (d) => { const t = String(d).trim(); if (t && !/^\[download\]|^\[youtube\]|^\[info\]|^\[hlsnative\]/.test(t)) { const line = t.replace(/\s+/g, ' ').slice(0, 160); if (who === 'yt-dlp' || !last) last = line; console.warn(`[music] ${who}:`, line); } };
   const ff = spawn(FFMPEG(), [
     '-hide_banner', '-loglevel', 'error',
-    ...(track.kind === 'radio' ? ['-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5', '-i', track.url] : ['-i', 'pipe:0']),
+    '-i', 'pipe:0',
     '-vn', '-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1',
-  ], { windowsHide: true, stdio: [track.kind === 'radio' ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+  ], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   procs.push(ff);
   ff.stderr.on('data', warn('ffmpeg'));
   ff.on('error', (e) => console.warn('[music]', e.code === 'ENOENT' ? 'ffmpeg is not installed on this PC' : e.message));
-  if (track.kind !== 'radio') {
+  {
     const source = track.id ? `https://www.youtube.com/watch?v=${track.id}` : songTarget(track.query);
-    const yt = spawn(YTDLP(), [...await ytArgs(), '-f', 'bestaudio/best', '--quiet', '-o', '-', source], { windowsHide: true, env: UTF8, stdio: ['ignore', 'pipe', 'pipe'] });
+    const yt = spawn(YTDLP(), [...await ytArgs(signedIn), '-f', 'bestaudio/best', '--quiet', '-o', '-', source], { windowsHide: true, env: UTF8, stdio: ['ignore', 'pipe', 'pipe'] });
     procs.push(yt);
     yt.stderr.on('data', warn('yt-dlp'));
-    yt.on('error', (e) => console.warn('[music]', e.code === 'ENOENT' ? 'yt-dlp is not installed on this PC' : e.message));
+    yt.on('error', (e) => { last = e.code === 'ENOENT' ? 'yt-dlp is not installed on this PC' : e.message; console.warn('[music]', last); });
     yt.stdout.pipe(ff.stdin);
     ff.stdin.on('error', () => {}); // ffmpeg stopped first
     yt.stdout.on('error', () => {});
   }
-  return { stream: ff.stdout, stop: () => { for (const p of procs) { try { p.kill(); } catch {} } } };
+  return { stream: ff.stdout, reason: () => last, stop: () => { for (const p of procs) { try { p.kill(); } catch {} } } };
 }
 
 export const describe = (t) => t.kind === 'radio'

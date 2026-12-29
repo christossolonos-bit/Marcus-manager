@@ -21,7 +21,7 @@ import { quickStep, changedMind } from './tools/quick.js';
 import { shareAsked } from './tools/discord-share.js';
 import { findAppRoutine } from './tools/apps.js';
 import { discordStatus, ownerCalls } from './discord.js';
-import { callSummary, inCall } from './discordVoice.js';
+import { callSummary, inCall, musicPlaying } from './discordVoice.js';
 
 let cfg, ROOT;
 export function initBrain(config, root) { cfg = config; ROOT = root; }
@@ -498,6 +498,23 @@ function agentClaim(reply, steps) {
   const low = t.toLowerCase().replace(/[^a-z0-9]/g, '');
   return !store.listAgents().some((a) => !a.main && low.includes(a.name.toLowerCase().replace(/[^a-z0-9]/g, '')));
 }
+// Music in a Discord call: "DJ, play Shape of You" can only be done by the tool, and so can "yes" to "Want me to play it?"
+const MUSIC_ONLY = /^(play_music|music_control)$/;
+const MUSIC_ORDER = /^\W*(?:(?:hey|hi|ok(?:ay)?|alright|all right|yo|so|uh|um|now|then|please|just|and|go ahead|i want you to|(?:can|could|will|would) you)\W+)*(?:play|put on)\b(?!\W*(?:it )?cool\b|\W+(?:a |the |some )?(?:\w+ )?(?:games?|chess|along|with (?:me|us))\b)/i;
+const NOT_MUSIC = /\b(videos?|browser|you ?tube|page|site|screen|trailer|movie|film)\b/i;
+const plainWords = (text, agent) => words(text).replace(new RegExp(`^\\W*(?:(?:hey|hi|ok|okay|alright|uh|um|yes|yeah)\\W+)*${agent.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b\\W*`, 'i'), (m) => /\b(yes|yeah|ok|okay)\b/i.exec(m)?.[0].concat(', ') || '');
+function wantsMusic(agent, text) {
+  const t = plainWords(text, agent).replace(/[\u2018\u2019]/g, "'");
+  if (MUSIC_ORDER.test(t)) return !NOT_MUSIC.test(t);
+  const last = agent.turns.filter((x) => !x.kind && !x.from && x.user).at(-1);
+  return !!last && Date.now() - new Date(last.at) < 5 * 60_000 && goesAhead(t) && /\bplay\b[^?]*\?/i.test(last.reply || '') && !NOT_MUSIC.test(last.reply || '');
+}
+// "I'm playing it now", "Shape of You is starting in the call": true only when something really plays
+const PLAY_CLAIM = /\b(i'?m|i am|i'?ll|i will|i'?ve|let me|it'?s|is|now|here'?s|here comes)\b[^.?!\n]{0,70}\b(play(ing)?|put(ting)? (it |that |this )?on|start(ing|ed)|queued?|coming up)\b|^\W*(now )?playing\b/i;
+const playClaim = (reply) => (String(reply || '').replace(/[\u2018\u2019]/g, "'").match(/[^.?!\n]+[.?!\n]*/g) || [])
+  .some((s) => PLAY_CLAIM.test(s) && !/\?/.test(s) && !SAYS_NOT.test(s) && !/\b(if|once|when|unless|just say|tell me|can|could|nothing|no (song|music|sound))\b/i.test(s));
+/** A past reply in a call that said music was playing though no tool was used: it must not be copied. */
+const emptyPlay = (t) => !t.steps?.length && /^\[(People in the call|In a Discord voice call)/.test(t.user || '') && playClaim(t.reply);
 const PLAN_TOOLS = /^(lists|calendar|ask_agent|set_reminder|cancel_reminder|create_routine|write_file|write_document|browser_\w+)$/;
 const planClaim = (reply, steps) => PLAN_CLAIM.test(String(reply || '').replace(/[\u2018\u2019]/g, "'")) && !SAYS_NOT.test(reply) && !steps.some((s) => s.tool_calls?.some((c) => PLAN_TOOLS.test(c.function?.name)));
 /** A past reply that claimed a browser step though no tool was used: it must not be believed or copied. */
@@ -584,7 +601,7 @@ function historyMessages(a, pub) {
       } else if (s.role === 'tool' && !steps.some((x) => x.tool_calls?.some((c) => c.id === s.tool_call_id) && x.tool_calls.every((c) => answered.has(c.id)))) continue;
       out.push(old && s.role === 'tool' && s.content?.length > 1500 ? { ...s, content: s.content.slice(0, 1500) + '\n(…shortened)' } : s);
     }
-    if (t.reply) out.push({ role: 'assistant', content: emptyClaim(t) ? '(I said it was being done, but I used no browser tool, so nothing happened.)' : t.reply });
+    if (t.reply) out.push({ role: 'assistant', content: emptyClaim(t) ? '(I said it was being done, but I used no browser tool, so nothing happened.)' : emptyPlay(t) ? '(I said I was playing it, but I did not use play_music, so nothing played.)' : t.reply });
   });
   return out;
 }
@@ -638,20 +655,22 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // "okay, go ahead" right after talk about the browser is about the browser too
   const direct = !from && !pub && !routine;
   const hisWords = words(userText);
-  const share = direct ? screenShare(agent, hisWords) : null;
+  // in a call: "play …" means music there, never the browser
+  const musicTurn = inCall() && !from && !routine, playNow = musicTurn && wantsMusic(agent, userText);
+  const share = direct && !playNow ? screenShare(agent, hisWords) : null;
   const before = direct && !share && goesAhead(hisWords) ? lastChat(agent) : null;
   const goOn = !!before && (wantsBrowser(before.user) || /\b(browser|youtube|web ?site)\b/i.test(before.reply || ''));
   // "search YouTube for lofi", "scroll down", "close the browser": done at once
   const tabNow = direct && !share ? await browserTabs().catch(() => []) : [];
-  const quick = !direct || share ? null : quickStep(hisWords, {
+  const quick = !direct || share || playNow ? null : quickStep(hisWords, {
     page: { open: tabNow.length > 0, url: (tabNow.find((t) => t.current) || tabNow.at(-1))?.url }, channel: youtubeState()?.handle || youtubeKnown()?.handle || '',
     me: agent.name, others: store.listAgents().filter((x) => x.id !== agent.id).map((x) => x.name),
   });
   // the site he names, or the one he named just before if it was never opened
-  const site = !direct || share || quick ? null : siteToOpen(hisWords) || (goOn && !before.steps?.length ? siteToOpen(words(before.user)) : null);
+  const site = !direct || share || quick || playNow ? null : siteToOpen(hisWords) || (goOn && !before.steps?.length ? siteToOpen(words(before.user)) : null);
   // an app he plainly names: "open Spotify", "close Notepad"
-  const app = direct && !quick && !site && !share && !agent.askFirst ? await appToDo(hisWords, agent.name) : null;
-  const named = direct && !quick && !site && !share && !app ? await namedItem(agent, hisWords) : null;
+  const app = direct && !playNow && !quick && !site && !share && !agent.askFirst ? await appToDo(hisWords, agent.name) : null;
+  const named = direct && !playNow && !quick && !site && !share && !app ? await namedItem(agent, hisWords) : null;
   const browser = from || routine ? !!browserAllowed : !!quick || !!site || !!named || goOn || wantsBrowser(userText) || browsingUnderWay(agent)
     || ((ASKS_ABOUT_PAGE.test(userText) || PAGE_WORDS.test(userText)) && (await browserTabs().catch(() => [])).length > 0);
   const all = agent.main ? [...MEMORY_TOOLS, ...WORK_TOOLS, ...MAIN_TOOLS] : [...MEMORY_TOOLS, ...WORK_TOOLS];
@@ -711,7 +730,7 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
   const steps = [], notes = [...early];
-  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false, claimNudged = false, mustUseTool = !shownLine && firstTool(userText, direct, routine, agent.main), truthNudged = false, noTools = false, didNow = '';
+  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false, claimNudged = false, mustUseTool = !shownLine && (playNow ? MUSIC_ONLY : firstTool(userText, direct, routine, agent.main)), truthNudged = false, noTools = false, didNow = '';
 
   try {
     // Take turns: at most 3 agents work at once.
@@ -795,6 +814,18 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
           const step = { role: 'assistant', content: text || '' };
           messages.push(step); steps.push(step);
           if (text && !/\s$/.test(shown)) { shown += '\n\n'; onDelta?.('\n\n'); }
+          continue;
+        }
+        // "I'm playing it now" in a call, but nothing plays: it has to really play it, or say that it didn't work.
+        if (musicTurn && !claimNudged && !overLimit && round < MAX_ROUNDS - 2 && !signal?.aborted && !musicPlaying() && playClaim(text)
+          && !steps.some((x) => x.tool_calls?.some((c) => /^browser_/.test(c.function?.name)))) {
+          const tried = steps.some((x) => x.tool_calls?.some((c) => c.function?.name === 'play_music'));
+          claimNudged = true; if (tried) noTools = true; else mustUseTool = MUSIC_ONLY;
+          console.warn(`[music] said it was playing, but nothing is; ${tried ? 'made to say so' : 'made to play it'}`);
+          const step = { role: 'assistant', content: text };
+          const nudge = { role: 'user', content: tried ? '[That is not true: nothing is playing. Correct yourself in one short sentence, starting with "Sorry,", and say what went wrong, from the last tool result.]'
+            : '[Nothing is playing: you did not use play_music. Use it now with the song that was asked for, then say in one short sentence what the tool says. Don\'t repeat what you already said.]' };
+          messages.push(step, nudge); steps.push(step, nudge); if (!/\s$/.test(shown)) { shown += '\n\n'; onDelta?.('\n\n'); }
           continue;
         }
         // It said it is doing something in the browser but used no tool: it has to really do it now.
