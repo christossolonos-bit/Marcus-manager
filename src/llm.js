@@ -207,9 +207,9 @@ const estimate = (s) => Math.ceil(String(s || '').length / 4);
  * Streams a chat reply from the first working model of a tier (or an explicit list).
  * Resolves with { text, toolCalls, model, tokens }.
  */
-export async function streamChat(messages, { tier = 'big', models, maxTokens = 700, signal, onDelta, tools, mustUseTool, onFallback, agentId }) {
+export async function streamChat(messages, { tier = 'big', models, maxTokens = 700, signal, onDelta, tools, mustUseTool, onFallback, agentId, temperature }) {
   const ids = models?.length ? models : tiers()[tier] || tiers().big;
-  return withBackups(ids, (m, handover, hurry) => streamOne(m, handover ? withHandover(messages, handover) : messages, { maxTokens, signal, onDelta, tools, mustUseTool, hurry }), { signal, onFallback, agentId });
+  return withBackups(ids, (m, handover, hurry) => streamOne(m, handover ? withHandover(messages, handover) : messages, { maxTokens, signal, onDelta, tools, mustUseTool, hurry, temperature }), { signal, onFallback, agentId });
 }
 
 /** The messages for a model taking over a reply from one that stopped: Chris's request, and what was already said. */
@@ -226,8 +226,8 @@ function withHandover(messages, { from, said }) {
   return [...messages, { role: 'user', content: note }];
 }
 
-async function streamOne(id, messages, { maxTokens, signal, onDelta, tools, mustUseTool, hurry }) {
-  const body = { messages, stream: true, max_tokens: maxTokens, temperature: 0.7, stream_options: { include_usage: true } };
+async function streamOne(id, messages, { maxTokens, signal, onDelta, tools, mustUseTool, hurry, temperature = 0.7 }) {
+  const body = { messages, stream: true, max_tokens: maxTokens, temperature, stream_options: { include_usage: true } };
   if (tools?.length) { body.tools = tools; body.tool_choice = mustUseTool ? 'required' : 'auto'; }
   // 25 s to start answering (they normally take 1 to 4 s, so the first one tried gets 7 s before a backup steps in, unless
   // there is very much to read); after that, as long as it takes, unless it goes quiet for 60 s

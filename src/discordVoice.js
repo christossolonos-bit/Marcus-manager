@@ -123,6 +123,13 @@ export async function join(guild, channelId, textChannel) {
 /** Is Chris in a Discord voice channel the bot could come to (or is it there already)? */
 export const chrisInCall = () => dc.discordStatus().connected && dc.ownerCalls().length > 0;
 
+/** What is going on in the call, for working out what Chris wants there (src/intent.js). */
+export function callState() {
+  const s = currentCall(), m = s?.music, t = m?.current || m?.loading;
+  const people = s ? dc.humansIn(s.guild, s.channelId).map((id) => dc.isOwner(id) ? 'Chris' : dc.knownName(s.guild, id)).filter(Boolean).slice(0, 8).join(', ') : '';
+  return { inCall: !!s, chrisInCall: chrisInCall(), playing: t ? t.title : '', paused: !!m?.paused, volume: m?.volume, people };
+}
+
 /** Chris says "join the call" to an agent (on the page or in writing): it comes to the channel he is in. */
 export async function joinChris(agentId) {
   if (!dc.discordStatus().connected) return "NOT DONE: the Discord bot isn't connected right now.";
