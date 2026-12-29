@@ -21,7 +21,7 @@ import { quickStep, changedMind } from './tools/quick.js';
 import { shareAsked } from './tools/discord-share.js';
 import { findAppRoutine } from './tools/apps.js';
 import { discordStatus, ownerCalls } from './discord.js';
-import { callSummary, inCall, musicPlaying } from './discordVoice.js';
+import { callSummary, inCall, musicPlaying, chrisInCall } from './discordVoice.js';
 
 let cfg, ROOT;
 export function initBrain(config, root) { cfg = config; ROOT = root; }
@@ -249,6 +249,7 @@ function describeCall(name, a) {
     case 'browser_look_at_screen': return 'Look at the browser page as a picture';
     case 'set_browser_speed': return `Set the browser speed to ${a.speed}`;
     case 'discord_dm': return `Send you a Discord message: ${q(a.message)}`;
+    case 'discord_call': return a.action === 'leave' ? 'Leave the voice call' : 'Join the voice call';
     case 'discord_guests': return `Discord guests: ${a.action}${a.who ? ` ${a.who}` : ''}`;
     case 'play_music': return `Play ${q(a.query || a.what)}`;
     case 'music_control': return `Music: ${a.action}${a.volume ? ` ${a.volume}` : ''}`;
@@ -509,6 +510,14 @@ function wantsMusic(agent, text) {
   const last = agent.turns.filter((x) => !x.kind && !x.from && x.user).at(-1);
   return !!last && Date.now() - new Date(last.at) < 5 * 60_000 && goesAhead(t) && /\bplay\b[^?]*\?/i.test(last.reply || '') && !NOT_MUSIC.test(last.reply || '');
 }
+// "Join the call", "DJ, can you join my Discord call?"
+const CALL_ONLY = /^discord_call$/;
+const CALL_ORDER = /^\W*(?:(?:hey|hi|ok(?:ay)?|alright|all right|yo|so|uh|um|now|then|please|just|and|(?:can|could|will|would) you)\W+)*(?:join|come|hop|get in(?:to)?|leave|exit)\b[^.?!\n]{0,30}\b(?:call|vc|voice (?:chat|channel)|discord)\b/i;
+const wantsCall = (agent, text) => CALL_ORDER.test(plainWords(text, agent));
+// "I'll join the voice call", "I'm in the call now", though it isn't there
+const CALL_CLAIM = /\b(i'?ll|i will|i'?m|i am|i'?ve|let me)\b[^.?!\n]{0,40}\b(join(ed|ing)?|in|to)\b[^.?!\n]{0,20}\b(voice )?(call|channel)\b/i;
+const callClaim = (reply) => (String(reply || '').replace(/[\u2018\u2019]/g, "'").match(/[^.?!\n]+[.?!\n]*/g) || [])
+  .some((s) => CALL_CLAIM.test(s) && !/\?/.test(s) && !SAYS_NOT.test(s) && !/\b(if|once|when|unless|can|could)\b/i.test(s));
 // "I'm playing it now", "Shape of You is starting in the call": true only when something really plays
 const PLAY_CLAIM = /\b(i'?m|i am|i'?ll|i will|i'?ve|let me|it'?s|is|now|here'?s|here comes)\b[^.?!\n]{0,70}\b(play(ing)?|put(ting)? (it |that |this )?on|start(ing|ed)|queued?|coming up)\b|^\W*(now )?playing\b/i;
 const playClaim = (reply) => (String(reply || '').replace(/[\u2018\u2019]/g, "'").match(/[^.?!\n]+[.?!\n]*/g) || [])
@@ -656,27 +665,28 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   const direct = !from && !pub && !routine;
   const hisWords = words(userText);
   // in a call: "play …" means music there, never the browser
-  const musicTurn = inCall() && !from && !routine, playNow = musicTurn && wantsMusic(agent, userText);
-  const share = direct && !playNow ? screenShare(agent, hisWords) : null;
+  const callNow = direct && discordReady() && wantsCall(agent, userText);
+  const musicTurn = !from && !routine && (inCall() || (direct && chrisInCall())), playNow = !callNow && musicTurn && wantsMusic(agent, userText);
+  const share = direct && !playNow && !callNow ? screenShare(agent, hisWords) : null;
   const before = direct && !share && goesAhead(hisWords) ? lastChat(agent) : null;
   const goOn = !!before && (wantsBrowser(before.user) || /\b(browser|youtube|web ?site)\b/i.test(before.reply || ''));
   // "search YouTube for lofi", "scroll down", "close the browser": done at once
   const tabNow = direct && !share ? await browserTabs().catch(() => []) : [];
-  const quick = !direct || share || playNow ? null : quickStep(hisWords, {
+  const quick = !direct || share || playNow || callNow ? null : quickStep(hisWords, {
     page: { open: tabNow.length > 0, url: (tabNow.find((t) => t.current) || tabNow.at(-1))?.url }, channel: youtubeState()?.handle || youtubeKnown()?.handle || '',
     me: agent.name, others: store.listAgents().filter((x) => x.id !== agent.id).map((x) => x.name),
   });
   // the site he names, or the one he named just before if it was never opened
-  const site = !direct || share || quick || playNow ? null : siteToOpen(hisWords) || (goOn && !before.steps?.length ? siteToOpen(words(before.user)) : null);
+  const site = !direct || share || quick || playNow || callNow ? null : siteToOpen(hisWords) || (goOn && !before.steps?.length ? siteToOpen(words(before.user)) : null);
   // an app he plainly names: "open Spotify", "close Notepad"
-  const app = direct && !playNow && !quick && !site && !share && !agent.askFirst ? await appToDo(hisWords, agent.name) : null;
-  const named = direct && !playNow && !quick && !site && !share && !app ? await namedItem(agent, hisWords) : null;
+  const app = direct && !playNow && !callNow && !quick && !site && !share && !agent.askFirst ? await appToDo(hisWords, agent.name) : null;
+  const named = direct && !playNow && !callNow && !quick && !site && !share && !app ? await namedItem(agent, hisWords) : null;
   const browser = from || routine ? !!browserAllowed : !!quick || !!site || !!named || goOn || wantsBrowser(userText) || browsingUnderWay(agent)
     || ((ASKS_ABOUT_PAGE.test(userText) || PAGE_WORDS.test(userText)) && (await browserTabs().catch(() => [])).length > 0);
   const all = agent.main ? [...MEMORY_TOOLS, ...WORK_TOOLS, ...MAIN_TOOLS] : [...MEMORY_TOOLS, ...WORK_TOOLS];
   // Gmail (read-only): the main assistant and agents whose name or job is about email.
   const mail = emailEnabled() && (agent.main || /\b(e-?mails?|inbox|gmail|mail)\b/i.test(`${agent.name} ${agent.job}`)) ? EMAIL_TOOLS : [];
-  const music = inCall() ? MUSIC_TOOLS : [];
+  const music = inCall() || musicTurn ? MUSIC_TOOLS : [];
   // voiceChat: 'page' (the microphone) or 'call' (Discord), only for Chris himself
   const withTeam = [...all, ...mail, ...(discordReady() ? DISCORD_TOOLS : []), ...music, ...TEAM_TOOLS, ...(voiceChat && !pub && !from && !routine && !GREETING.test(userText) ? VOICE_TOOLS : [])];
   // pub: someone other than Chris (Discord). In a voice call they can only have music played;
@@ -726,11 +736,11 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
   // What Laya compares each step with: the last few exchanges and then this message, because "yes" or
   // "okay, go ahead" alone says nothing about what Chris agreed to.
   const checkText = pub || routine ? userText : forLaya(agent, userText);
-  const ctx = { who, signal, onEvent: sendEvent, sources: [], changed: false, userText, checkText, direct: !from && !routine, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id], cards: !!cards, voiceChat, shareAsked: share }; // cards: approval cards can be shown (the page)
+  const ctx = { who, signal, onEvent: sendEvent, sources: [], changed: false, userText, checkText, direct: !from && !routine, owner: direct, routine: !!routine, steer, browser, usage, job, chain: [...(chain || []), agent.id], cards: !!cards, voiceChat, shareAsked: share }; // cards: approval cards can be shown (the page)
   // An approval card can take a while, so the agent gives its working place back while it waits.
   ctx.approve = approve && ((req) => ctx.place.pause(() => approve(req)));
   const steps = [], notes = [...early];
-  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false, claimNudged = false, mustUseTool = !shownLine && (playNow ? MUSIC_ONLY : firstTool(userText, direct, routine, agent.main)), truthNudged = false, noTools = false, didNow = '';
+  let shown = '', lastText = '', interrupted = false, routineThoughts = '', routineMessage = '', routineNudged = false, claimNudged = false, mustUseTool = !shownLine && (callNow ? CALL_ONLY : playNow ? MUSIC_ONLY : firstTool(userText, direct, routine, agent.main)), truthNudged = false, noTools = false, didNow = '';
 
   try {
     // Take turns: at most 3 agents work at once.
@@ -825,6 +835,14 @@ async function runTurnInner(agentId, userContent, { signal, onDelta, onEvent, fr
           const step = { role: 'assistant', content: text };
           const nudge = { role: 'user', content: tried ? '[That is not true: nothing is playing. Correct yourself in one short sentence, starting with "Sorry,", and say what went wrong, from the last tool result.]'
             : '[Nothing is playing: you did not use play_music. Use it now with the song that was asked for, then say in one short sentence what the tool says. Don\'t repeat what you already said.]' };
+          messages.push(step, nudge); steps.push(step, nudge); if (!/\s$/.test(shown)) { shown += '\n\n'; onDelta?.('\n\n'); }
+          continue;
+        }
+        // "I'm in the call now", but it isn't: it has to say so.
+        if (direct && discordReady() && !inCall() && !truthNudged && !overLimit && round < MAX_ROUNDS - 1 && !signal?.aborted && callClaim(text)) {
+          truthNudged = noTools = true; console.warn('[voice-call] said it was in the call, but it is not; made to say so');
+          const step = { role: 'assistant', content: text };
+          const nudge = { role: 'user', content: '[That is not true: you are not in a voice call and nothing plays. Correct yourself in one or two short sentences, starting with "Sorry,": Chris can go into a Discord voice channel and tell you "join the call".]' };
           messages.push(step, nudge); steps.push(step, nudge); if (!/\s$/.test(shown)) { shown += '\n\n'; onDelta?.('\n\n'); }
           continue;
         }

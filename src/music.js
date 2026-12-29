@@ -9,8 +9,30 @@ import { exportCookies } from './tools/browser.js';
 let cookieFile = '';
 export function initMusic(dataDir) { cookieFile = path.join(dataDir, 'youtube-cookies.txt'); }
 
-const YTDLP = () => process.env.YT_DLP_PATH || 'yt-dlp';
-const FFMPEG = () => process.env.FFMPEG_PATH || 'ffmpeg';
+// Windows cuts a very long PATH short, so a program can be installed and still not be found by its name:
+// then the usual install folders are searched, newest first.
+const found = new Map();
+function findProgram(name) {
+  if (found.has(name) && fs.existsSync(found.get(name))) return found.get(name);
+  const exe = process.platform === 'win32' ? `${name}.exe` : name, local = process.env.LOCALAPPDATA || '';
+  const inside = (dir, match, sub) => { // <dir>/<each folder that matches>/<sub>
+    try { return fs.readdirSync(dir).filter((d) => match.test(d)).sort((a, b) => b.localeCompare(a, 'en', { numeric: true })).map((d) => path.join(dir, d, sub)); } catch { return []; }
+  };
+  const dirs = () => [
+    ...String(process.env.PATH || process.env.Path || '').split(path.delimiter).filter(Boolean),
+    ...(process.platform !== 'win32' ? [] : [
+      ...inside(path.join(local, 'Microsoft/WinGet/Packages'), /ffmpeg|yt-dlp/i, '').flatMap((p) => [p, ...inside(p, /./, 'bin')]),
+      path.join(local, 'Microsoft/WinGet/Links'),
+      ...inside(path.join(local, 'Programs/Python'), /^Python3/i, 'Scripts'),
+      'C:/ffmpeg/bin', path.join(process.env.ProgramFiles || 'C:/Program Files', 'ffmpeg/bin'), 'C:/ProgramData/chocolatey/bin',
+    ]),
+  ];
+  const at = dirs().map((d) => path.join(d.replace(/"/g, ''), exe)).find((p) => fs.existsSync(p));
+  if (at) found.set(name, at);
+  return at || name;
+}
+const YTDLP = () => process.env.YT_DLP_PATH || findProgram('yt-dlp');
+const FFMPEG = () => process.env.FFMPEG_PATH || findProgram('ffmpeg');
 
 const UTF8 = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }; // titles with any character, also on Windows
 
@@ -28,9 +50,9 @@ function run(cmd, args, timeoutMs = 60000) {
 
 /** yt-dlp settings: node runs YouTube's player code; the YouTube sign-in comes from the agents' browser. */
 async function ytArgs(signedIn = true) {
-  if (!signedIn) return ['--no-warnings', '--js-runtimes', 'node', '--no-playlist'];
+  if (!signedIn) return ['--no-warnings', '--js-runtimes', `node:${process.execPath}`, '--no-playlist'];
   await exportCookies(['youtube.com', 'google.com'], cookieFile).catch(() => false); // fresh when the browser is open
-  return ['--no-warnings', '--js-runtimes', 'node', '--no-playlist', ...(fs.existsSync(cookieFile) ? ['--cookies', cookieFile] : [])];
+  return ['--no-warnings', '--js-runtimes', `node:${process.execPath}`, '--no-playlist', ...(fs.existsSync(cookieFile) ? ['--cookies', cookieFile] : [])];
 }
 
 const clock = (s) => { s = Math.round(Number(s) || 0); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return `${h ? `${h}:${String(m).padStart(2, '0')}` : m}:${String(s % 60).padStart(2, '0')}`; };
@@ -125,6 +147,7 @@ async function openRadio(track) {
     const first = [];
     let got = 0;
     const ok = await new Promise((resolve) => {
+      ff.once('error', () => done(false));
       const need = 48000 * 4 * 2; // 2 seconds
       const timer = setTimeout(() => done(false), 8000);
       const onData = (d) => { first.push(d); got += d.length; if (got >= need) done(loudness(Buffer.concat(first)) > 0.003); };
@@ -162,10 +185,10 @@ async function openSong(track) {
   for (const signedIn of cookieFile && fs.existsSync(cookieFile) ? [true, false] : [true]) {
     const { stream, stop, reason } = await startSong(track, signedIn);
     const first = await new Promise((resolve) => {
-      const done = (v) => { clearTimeout(timer); stream.off('data', onData); stream.off('end', onEnd); stream.off('error', onEnd); if (v) stream.pause(); resolve(v); };
+      const done = (v) => { clearTimeout(timer); stream.off('data', onData); stream.off('end', onEnd); stream.off('error', onEnd); stream.off('close', onEnd); if (v) stream.pause(); resolve(v); };
       const onData = (d) => done(d), onEnd = () => done(null);
       const timer = setTimeout(onEnd, 30000);
-      stream.on('data', onData); stream.once('end', onEnd); stream.once('error', onEnd);
+      stream.on('data', onData); stream.once('end', onEnd); stream.once('error', onEnd); stream.once('close', onEnd); if (stream.destroyed) onEnd();
     });
     if (first) {
       const { PassThrough } = await import('node:stream');
@@ -191,7 +214,7 @@ async function startSong(track, signedIn) {
   ], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   procs.push(ff);
   ff.stderr.on('data', warn('ffmpeg'));
-  ff.on('error', (e) => console.warn('[music]', e.code === 'ENOENT' ? 'ffmpeg is not installed on this PC' : e.message));
+  ff.on('error', (e) => { last = e.code === 'ENOENT' ? 'ffmpeg was not found on this PC' : e.message; console.warn('[music]', last); ff.stdout.destroy(); }); // no use waiting for sound
   {
     const source = track.id ? `https://www.youtube.com/watch?v=${track.id}` : songTarget(track.query);
     const yt = spawn(YTDLP(), [...await ytArgs(signedIn), '-f', 'bestaudio/best', '--quiet', '-o', '-', source], { windowsHide: true, env: UTF8, stdio: ['ignore', 'pipe', 'pipe'] });

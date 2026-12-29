@@ -120,6 +120,25 @@ export async function join(guild, channelId, textChannel) {
   return s;
 }
 
+/** Is Chris in a Discord voice channel the bot could come to (or is it there already)? */
+export const chrisInCall = () => dc.discordStatus().connected && dc.ownerCalls().length > 0;
+
+/** Chris says "join the call" to an agent (on the page or in writing): it comes to the channel he is in. */
+export async function joinChris(agentId) {
+  if (!dc.discordStatus().connected) return "NOT DONE: the Discord bot isn't connected right now.";
+  const at = dc.ownerCalls()[0];
+  if (!at) return 'NOT DONE: Chris is not in a Discord voice channel yet (or it is in a server the bot is not in). Ask him to join one first and then tell you again.';
+  let s = sessions.get(at.guildId);
+  const already = s?.channelId === at.channelId;
+  if (!already) s = await join(at.guildId, at.channelId, null);
+  if (agentId) s.agentId = agentId; // the one he asked answers there
+  return `DONE: ${already ? 'you were already' : 'you are now'} in the voice channel "${at.channel}" with Chris. In the call he says "${nameOf(s.agentId)}, …" to talk to you.`;
+}
+export function leaveCall() {
+  if (!sessions.size) return 'You are not in a voice call.';
+  leaveAll(); return 'DONE: you left the voice call.';
+}
+
 class Session {
   constructor(connection, guild, channelId, textChannel) {
     Object.assign(this, { connection, guild, channelId, textChannel, started: Date.now() });

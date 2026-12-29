@@ -36,7 +36,7 @@ export function ownerCalls() {
     if (!owners.has(id)) continue;
     const people = [...users].filter(([, x]) => x.channel === v.channel).map(([uid, x]) =>
       uid === me?.id ? `${me.username} (this app's bot)` : `${names.get(`${guild}:${uid}`) || 'someone'}${owners.has(uid) ? ' (Chris)' : ''}${x.bot ? ' (a bot)' : ''}`);
-    out.push({ guild: places.get(guild) || 'a server', channel: places.get(v.channel) || 'a voice channel', people });
+    out.push({ guildId: guild, channelId: v.channel, guild: places.get(guild) || 'a server', channel: places.get(v.channel) || 'a voice channel', people });
   }
   return out;
 }

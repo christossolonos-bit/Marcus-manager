@@ -16,7 +16,7 @@ import { noteApproval } from '../actions.js';
 import * as rt from '../routines.js';
 import { emailEnabled, findEmails, readEmail, emailWhen, saveDraft } from './email.js';
 import { dmOwner, discordStatus, listGuests, findGuest, setGuest } from '../discord.js';
-import { playMusic, musicControl, findRadioStations } from '../discordVoice.js';
+import { playMusic, musicControl, findRadioStations, inCall, chrisInCall, joinChris, leaveCall } from '../discordVoice.js';
 import { whileLooking } from './screen.js';
 import { PLANNER_TOOLS, runPlannerTool } from './planner.js';
 import { DOC, OLD_DOC, readDocument } from './docs.js';
@@ -234,6 +234,9 @@ export const MUSIC_TOOLS = [
 ];
 
 export const DISCORD_TOOLS = [
+  fn('discord_call', 'Come into the Discord voice call Chris is in (join), or leave it. Use it when he asks you to join or leave the call. It is the only way in: without it you are not in the call.', {
+    action: { type: 'string', enum: ['join', 'leave'] },
+  }, ['action']),
   fn('discord_dm', 'Send Chris a direct message on Discord right now, through his bot (only to him). Use it when he asks you to send something to his Discord, or a routine says to. For something every day, set up a routine with send_to_discord instead.', {
     message: { type: 'string', description: 'The message, written to him (it can use Discord markdown)' },
   }, ['message']),
@@ -600,7 +603,14 @@ export async function runWorkTool(agent, name, args, ctx) {
       return { result: pageResult(p, why === 'message' ? 'Chris sent you a message (shown next) while he had the browser. The page now:\n\n' : 'Chris has given the browser back. The page now:\n\n'), note: '▶ Chris gave the browser back' };
     }
     case 'browser_wait_for': return waitForPage(agent, args, ctx, log);
+    case 'discord_call': {
+      if (!ctx.owner) return { result: 'NOT DONE: only Chris himself can ask for that.' };
+      const said = args.action === 'leave' ? leaveCall() : await joinChris(agent.id);
+      log(`Voice call: ${said}`, 'discord');
+      return { result: said, note: /^DONE/.test(said) ? (args.action === 'leave' ? '📞 Left the voice call' : '📞 Joined the voice call') : null };
+    }
     case 'play_music': {
+      if (!inCall() && ctx.owner && chrisInCall()) { const came = await joinChris(agent.id); if (!/^DONE/.test(came)) return { result: came }; } // he is in a call: come and play it there
       const said = await playMusic({ what: String(args.what || ''), source: args.source || 'auto', add: !!args.add_to_queue, pick: Number(args.station_number) || 0 });
       log(`Music: ${said}`, 'music');
       return { result: said, note: `🎵 ${said.slice(0, 80)}` };
